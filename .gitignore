@@ -1,0 +1,74 @@
+# ==============================================================================
+# OMS Project - Git Ignore Rules
+# Note: .gitignore controls Git repository tracking only.
+# It does NOT stop or alter local cloud storage (e.g. Microsoft OneDrive) synchronization.
+# ==============================================================================
+
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Turborepo & Build Cache
+.turbo/
+.cache/
+*.tsbuildinfo
+next-env.d.ts.map
+
+# Next.js Build Outputs
+.next/
+out/
+
+# Production / Package Build Artifacts
+dist/
+build/
+
+# Environment Variables & Secrets
+.env
+.env*.local
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+# Explicitly keep template/example environment configuration trackable
+!.env.example
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Test Coverage
+coverage/
+*.lcov
+.nyc_output/
+
+# IDE & Editor Configurations
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# OS Generated Files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+Desktop.ini
+
+# Temporary files & Scratchpads
+tmp/
+temp/
+*.tmp

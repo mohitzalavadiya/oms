@@ -1,0 +1,112 @@
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum UserRole {
+  PLATFORM_ADMIN
+  BUSINESS_OWNER
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+model User {
+  id           String      @id @default(cuid())
+  authUserId   String      @unique // Maps to Supabase auth.users.id
+  fullName     String
+  email        String      @unique
+  mobileNumber String?
+  role         UserRole    @default(BUSINESS_OWNER)
+  status       UserStatus  @default(ACTIVE)
+
+  // 1:1 Relationship with Workspace for Business Owner
+  workspace    Workspace?
+
+  // Audit trail
+  auditLogs    AuditLog[]  @relation("UserAuditLogs")
+
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([authUserId])
+  @@index([email])
+}
+
+model Workspace {
+  id          String      @id @default(cuid())
+  name        String
+  legalName   String?
+  email       String?
+  phone       String?
+  address     String?
+  city        String?
+  pincode     String?
+  state       String?
+  gstin       String?
+  currency    String      @default("INR")
+  timezone    String      @default("Asia/Kolkata")
+  dateFormat  String      @default("DD/MM/YYYY")
+  logoUrl     String?
+
+  // Strict 1:1 Workspace Ownership
+  ownerId     String      @unique
+  owner       User        @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+
+  // Audit logs scoped to this workspace
+  auditLogs   AuditLog[]  @relation("WorkspaceAuditLogs")
+
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@index([ownerId])
+}
+
+model AuditLog {
+  id          String      @id @default(cuid())
+  workspaceId String?
+  workspace   Workspace?  @relation("WorkspaceAuditLogs", fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  actorId     String?
+  actor       User?       @relation("UserAuditLogs", fields: [actorId], references: [id], onDelete: SetNull)
+
+  action      String      // e.g., USER_REGISTERED, WORKSPACE_CREATED, etc.
+  resource    String      // e.g., User, Workspace, Session
+  resourceId  String?
+  metadata    Json?       // Safe metadata without sensitive tokens
+  ipAddress   String?
+  userAgent   String?
+
+  createdAt   DateTime    @default(now())
+
+  @@index([workspaceId])
+  @@index([actorId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+model AuthRateLimit {
+  id              String    @id @default(cuid())
+  bucketKey       String    @unique // Keyed HMAC-SHA256 hex digest representing the throttle bucket
+  bucketType      String    // "ACCOUNT_IP" | "IP" | "RECOVERY_EMAIL" | "RECOVERY_IP"
+  attempts        Int       @default(1)
+  windowStartTime DateTime  @default(now())
+  blockedUntil    DateTime?
+  cooldownCount   Int       @default(0) // Progressive cooldown multiplier (0 = initial, 1 = 1st escalation, etc.)
+  lastAttemptAt   DateTime  @default(now())
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([bucketKey])
+  @@index([bucketType])
+  @@index([blockedUntil])
+  @@index([windowStartTime])
+}
+

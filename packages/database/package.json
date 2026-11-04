@@ -1,0 +1,26 @@
+{
+  "name": "@oms/database",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Prisma client, schema, migrations and database operations for OMS",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "prisma": "node ./scripts/prisma-cli.mjs",
+    "generate": "node ./scripts/prisma-cli.mjs generate",
+    "validate": "node ./scripts/prisma-cli.mjs validate",
+    "migrate:dev": "node ./scripts/prisma-cli.mjs migrate dev",
+    "migrate:deploy": "node ./scripts/prisma-cli.mjs migrate deploy"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.4.1"
+  },
+  "devDependencies": {
+    "@oms/config": "*",
+    "@types/node": "^22",
+    "prisma": "^6.4.1"
+  }
+}

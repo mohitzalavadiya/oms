@@ -1,0 +1,32 @@
+{
+  "name": "oms",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Multi-tenant SaaS E-Commerce Order Management System (OMS)",
+  "packageManager": "npm@10.9.2",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "lint": "turbo run lint",
+    "test": "node --test packages/shared/tests/unit/*.test.mjs",
+    "test:integration": "node packages/shared/scripts/run-integration-tests.mjs",
+    "typecheck": "turbo run typecheck",
+    "db:generate": "npm run generate --workspace=@oms/database",
+    "db:validate": "npm run validate --workspace=@oms/database",
+    "db:migrate:dev": "npm run migrate:dev --workspace=@oms/database",
+    "db:migrate:deploy": "npm run migrate:deploy --workspace=@oms/database",
+    "db:migrate:status": "npm run prisma --workspace=@oms/database -- migrate status"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.10",
+    "typescript": "^6.0.3"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  }
+}

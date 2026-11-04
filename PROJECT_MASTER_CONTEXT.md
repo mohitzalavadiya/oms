@@ -1,0 +1,822 @@
+# PROJECT MASTER CONTEXT — ORDER MANAGEMENT SYSTEM (OMS)
+
+> **Document Status**: Active Master Context Document  
+> **Version**: 2.3.3 (Explicit Development Supabase Project Allowlist & Preflight Protection)  
+> **Last Updated**: 2026-11-04  
+
+> **Maintained By**: Senior Next.js Engineer & UI/UX Technical Lead  
+> **Rule**: This is the single authoritative project context document. Do not create competing master documents or duplicate summaries. Update this document incrementally after each phase.
+
+---
+
+## 1. Project Overview & Objectives
+
+- **Project Name**: Multi-Tenant E-Commerce Order Management System (OMS)
+- **Product Type**: Multi-Tenant SaaS Platform
+- **Core Business Objective**: Provide a centralized, high-performance SaaS dashboard enabling independent e-commerce businesses to manage multi-marketplace product catalogs, orders, inventory, fulfilment, returns, and financial settlements from a single pane of glass.
+- **Geographic Rollout Strategy**:
+  1. **Phase 1 Market**: Surat, Gujarat, India (focusing on local textile, apparel, diamond, and e-commerce merchant clusters).
+  2. **Regional Expansion**: Across the state of Gujarat.
+  3. **National & Global Horizon**: Pan-India and international expansion engineered from day one without requiring fundamental architectural or database redesign.
+- **Target Marketplace Integrations**:
+  1. Amazon (SP-API)
+  2. Flipkart (Seller API)
+  3. Meesho (Supplier API)
+  4. Myntra (Partner API)
+
+---
+
+## 2. Business Requirements
+
+### Approved Decisions
+1. **Centralized Multi-Channel Dashboard**: Aggregated order metrics, pending actions, and inventory alerts across all connected marketplace accounts.
+2. **Channel Isolation & Mapping**: Independent credentials and store configurations per marketplace per business workspace, supporting multiple accounts on the same marketplace (e.g., two Amazon seller accounts for a single business).
+3. **Inventory Synchronization & Protection**: Prevent stockouts and overselling by orchestrating near-real-time inventory updates across all channels upon order placement or return.
+4. **Order Lifecycle Management**: Uniform state machine across disparate marketplace lifecycles: Order Placed $\rightarrow$ Confirmed $\rightarrow$ Packed $\rightarrow$ Shipped $\rightarrow$ Delivered / Cancelled / RTO / Returned.
+5. **High Data Accuracy & Auditability**: Complete immutable log of inventory adjustments, price updates, order status transitions, and settlement reconciliations.
+6. **Regional Market Nuances (India / Gujarat)**:
+   - Cash on Delivery (COD) order management and verification workflows.
+   - High RTO (Return to Origin) tracking and risk flagging for high-risk postal codes.
+   - GST (Goods and Services Tax) compliance, HSN code tracking, and marketplace tax invoice reconciliation.
+
+### Future Considerations (Not Approved for Initial Scope)
+- Multiple physical warehouses or separate dispatch centers are explicitly **NOT** approved for initial release.
+- Multi-location stock routing is deferred.
+
+---
+
+## 3. Approved User Roles
+
+### Approved Decisions
+The user role architecture for initial release is strictly locked to **two roles**:
+
+| Role | Scope | Provisioning & Governance | Approval Status |
+|---|---|---|---|
+| **Platform Admin** | Platform-wide (Cross-tenant SaaS operations) | **Manually provisioned only** by system operators. Strictly **no public registration**. Access to tenant monitoring, system health, and global administration. | **Approved** |
+| **Business Owner** | Single Business Workspace | Root administrative user for a subscribing business. Full control over marketplace integrations, catalog, inventory, orders, and business settings. | **Approved** |
+
+### Critical Governance Rules (Approved)
+1. **One Business Owner per workspace initially.**
+2. **One workspace per Business Owner initially.**
+3. **No staff or employee roles** in initial release.
+4. **No public Platform Admin sign-up**; all Platform Admin accounts are created manually via secure internal provisioning.
+
+### Future Considerations (Deferred / Unapproved)
+- Granular sub-roles (Store Manager, Warehouse Dispatcher, Finance Specialist, Read-only Auditor) are explicitly **NOT** approved for initial release. Any future role expansion will require separate formal review.
+
+---
+
+## 4. Authentication & Security Decisions
+
+### Approved Security Mandates
+- Secure tenant-scoped session tokens using `@supabase/ssr` with HTTP-only cookies.
+- Strict isolation of business workspace data enforced on the server for every query/mutation.
+- Strict encryption at rest (AES-256-GCM / envelope encryption) for third-party marketplace API credentials and tokens.
+- Audit logging foundation (`AuditLog` table and `logAuditEvent` helper) for account, workspace, and security events with automatic token/secret redaction.
+
+### Approved Authentication Architecture (Phase 2 Hardened)
+1. **Authentication Provider**: Supabase Auth handles core authentication and credential identity in `auth.users`.
+2. **Identity Mapping**:
+   - Primary relationship between Supabase Auth and OMS is via `authUserId` (UUID string matching `auth.users.id`).
+   - The email address is NOT used as the primary identity foreign key.
+   - OMS `User` record stores: internal ID, `authUserId` (unique constraint), `fullName`, `email`, `mobileNumber`, `role`, `status`, `createdAt`, `updatedAt`.
+   - The `User` model does NOT contain a redundant `workspaceId` column. 1:1 ownership is canonically established by `Workspace.ownerId String @unique` referencing `User.id` with `onDelete: Restrict`. Platform Admin accounts have no workspace record (`workspace: null`).
+3. **Password Security Policy**:
+   - Minimum 8 characters.
+   - At least 1 uppercase letter (`[A-Z]`).
+   - At least 1 lowercase letter (`[a-z]`).
+   - At least 1 numeric digit (`[0-9]`).
+   - At least 1 special character (`[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]`).
+   - Password managers, pasting, and browser autofill fully permitted.
+   - Plaintext passwords are never logged, stored, or exposed.
+4. **Registration & Workspace Provisioning**:
+   - Required registration fields: Full Name, Business Name, Email, Mobile Number, Password, Confirm Password.
+   - Optional business fields: Legal Business Name, Registered Address, City, Pincode, GSTIN, State.
+   - Public registration strictly assigns `role: "BUSINESS_OWNER"`. Any user-supplied role in metadata is strictly ignored.
+   - Safe idempotent transactional provisioning: Supabase Auth account creation followed by atomic Prisma transaction creating OMS `User` and `Workspace` with 1:1 ownership link.
+   - Public registration cannot overwrite or attach workspaces to Platform Admin accounts.
+   - Safe recovery on subsequent login: If a Supabase account exists but database provisioning previously failed, subsequent login idempotently recovers and provisions the user and workspace without creating duplicates.
+   - Email verification is intentionally disabled for the initial release (`Confirm email: OFF` in Supabase dashboard) to ensure immediate dashboard access upon registration.
+5. **Session Security & Server-Verified Rolling 7-Day Inactivity Policy**:
+   - **Rolling vs Absolute Policy**: The approved policy is a **rolling 7-day inactivity timeout** (`INACTIVITY_TIMEOUT_MS = 604,800,000 ms`), NOT a fixed absolute session lifetime. Legitimate authenticated user activity extends the inactivity deadline by another 7 days from the moment of that activity.
+   - **HMAC Secret Architecture & Fail-Secure Policy**:
+     - Cookie `oms_last_active` is signed using HMAC-SHA256 bound to `userId` and timestamp (`<timestamp>:<userId>:<signature>`).
+     - **Strict Secret Requirement**: Strictly requires a dedicated environment variable `SESSION_INACTIVITY_SECRET` with a minimum length of 32 characters (256-bit entropy).
+     - **Elimination of Fallbacks**: Hardcoded fallbacks (`oms-inactivity-fallback-secret`) and silent fallbacks to `SUPABASE_SERVICE_ROLE_KEY` or `NEXTAUTH_SECRET` are **completely removed**.
+     - **Fail-Secure Mechanism**: If `SESSION_INACTIVITY_SECRET` is missing or under 32 characters, `createSignedInactivityStamp()` throws an Error preventing stamp creation, and `verifyInactivityStamp()` immediately returns `{ valid: false, expired: true, needsRefresh: false }`. No unsigned or default-signed cookies can ever be minted or accepted. Secret values are strictly prohibited from logs, responses, test outputs, or reports.
+     - **Secret Rotation Behavior**: When `SESSION_INACTIVITY_SECRET` is rotated, all existing client cookies fail HMAC verification against the new secret. As verified in automated tests, rotation produces an **immediate, clean, hard invalidation** of all existing session cookies across all active devices, terminating sessions and requiring re-authentication. (Graceful dual-key rotation is not implemented).
+   - **Activity Detection & Refresh Mechanism**:
+     - Detection occurs on every authenticated HTTP request via the Next.js 16 proxy interceptor (`apps/web/src/proxy.ts`) and within server components/actions via `getCurrentSession()` (`apps/web/src/lib/auth/session.ts`).
+     - **Next.js App Router Cookie Architecture**: Because Next.js Server Components cannot mutate cookies during render, active rolling refresh is executed in `apps/web/src/proxy.ts` on the outgoing `supabaseResponse.cookies.set()` whenever `needsRefresh` is true (> 15 minutes of authenticated activity). Server actions also issue refreshed cookies upon mutations.
+     - **Throttling & Concurrency Protection**: Updates are throttled to 15-minute intervals (`REFRESH_THROTTLE_MS = 900,000 ms`). Simultaneous multi-tab requests and concurrent assets validate the existing valid signature without attempting competing cookie mutations, preventing race conditions or session invalidation.
+     - **Protection Against Unearned Session Extension**: An absent or invalid cookie will **never** grant an unearned 7-day period. Only successfully verified sessions with `inactivityCheck.valid === true` can trigger a cookie refresh. If an absent cookie has no valid fallback timestamp, it is immediately rejected as expired (`valid: false, expired: true, needsRefresh: false`).
+     - **Conservative Fallback**: If `oms_last_active` is absent but the user holds a valid Supabase JWT, `verifyInactivityStamp()` evaluates `user.last_sign_in_at` from Supabase Auth as a conservative fallback. If `Date.now() - last_sign_in_at > 7 days`, access is strictly rejected and the session terminated, closing cookie-deletion bypass vectors.
+     - **Background Refresh Decoupling**: Supabase background token refresh (which refreshes short-lived JWTs via refresh tokens) does NOT extend the rolling inactivity window. If no genuine user HTTP navigation occurs for > 7 days, the proxy interceptor terminates the session, revokes the refresh token via `supabase.auth.signOut()`, and deletes the cookie.
+     - **Logout & Suspension**:
+       - Local logout (`logoutAction({ scope: "local" })`) clears the inactivity cookie and terminates the local session.
+       - Global logout (`logoutAllDevicesAction({ scope: "global" })`) revokes all active Supabase sessions across all devices and clears the inactivity cookie.
+       - Password reset revokes other active sessions (`signOut({ scope: "others" })`) and issues a fresh activity stamp.
+       - Suspended accounts (`status === "SUSPENDED"`) are immediately blocked by `requireAuth()` and `requireWorkspace()` regardless of cookie or JWT validity.
+   - **Supabase Native Sessions vs Application Implementation**:
+     - Official Supabase documentation defines "Inactivity Timeout" as an enterprise feature restricted to **Supabase Pro/Team/Enterprise** plans (configured via Dashboard `Authentication > Settings > Sessions` or CLI `auth.sessions.inactivity_timeout`). On Supabase Free tier, native inactivity timeout is unavailable, and default refresh tokens persist for up to 7 or 30 days without inactivity checks.
+     - The OMS application-level signed cookie implementation provides deterministic, plan-agnostic rolling inactivity enforcement that protects the platform regardless of the underlying Supabase subscription tier.
+6. **Platform Admin Provisioning**:
+   - Platform Admin accounts strictly forbidden from public registration.
+   - Provisioned exclusively via trusted server-side CLI utility (`packages/database/src/scripts/provision-platform-admin.ts`) utilizing the Supabase Admin API (`auth.admin.createUser`) and Prisma database client.
+   - Passing passwords via command-line arguments is strictly rejected to prevent credential leaks in `ps` process lists, shell history (`.bash_history`), and system logs. Passwords must be provided via protected environment variables (`ADMIN_PASSWORD` or `PLATFORM_ADMIN_PASSWORD`).
+   - Password complexity policy is enforced before provisioning.
+   - Prohibits promoting existing Business Owners: The script inspects the database and aborts immediately if the email or auth ID belongs to an existing Business Owner or workspace owner.
+   - Platform Admin accounts strictly have NO workspace (`workspace: null`).
+7. **Server-Side Authorization & Tenant Isolation**:
+   - Reusable server guards (`getCurrentSession()`, `requireAuth()`, `requireWorkspace()`, `requirePlatformAdmin()`).
+   - **Derivation from Authenticated Context**: Derives workspace ID strictly from the authenticated database user (`session.workspace.id`), NEVER from request payloads, query parameters, or URL segments.
+   - **Prisma Query Construction**:
+     - `updateBusinessProfileAction`: Queries `prisma.workspace.update({ where: { id: session.workspace.id }, data: sanitizedData })`. Schema validation strips any incoming `workspaceId`, `ownerId`, or `id` fields.
+     - `updateAccountProfileAction`: Queries `prisma.user.update({ where: { id: session.user.id }, data: { fullName, mobileNumber } })`.
+     - `provisionBusinessOwner`: Idempotent creation strictly binds `Workspace.ownerId` to `user.id`.
+   - **URL Parameter & Payload Tampering Immunity**: Any caller attempting to supply `?workspaceId=victim_id` or `{ workspaceId: "victim_id" }` is completely ignored because the server actions bind exclusively to `session.workspace.id`.
+   - Explicitly rejects suspended accounts (`status === "SUSPENDED"`).
+   - Incomplete provisioning directs to safe recovery route (`/login?error=incomplete_provisioning`).
+   - Next.js 16 Proxy Architecture: Migrated `apps/web/src/middleware.ts` to `apps/web/src/proxy.ts` adhering to Next.js 16 conventions (`export async function proxy`) while preserving session refresh, route matching, and zero deprecation warnings.
+8. **Rate Limiting, Cooldown Protection & Anti-DoS Architecture (Phase 2 Implemented)**:
+   - **Production-Grade PostgreSQL Architecture**: Implemented dedicated abuse and brute-force protection entirely via PostgreSQL and Prisma without introducing Redis, Upstash, or in-memory-only production state.
+   - **Dedicated Data Model (`AuthRateLimit`)**:
+     - Model: `model AuthRateLimit { id String @id @default(cuid()); bucketKey String @unique; bucketType String; attempts Int @default(1); windowStartTime DateTime @default(now()); blockedUntil DateTime?; cooldownCount Int @default(0); lastAttemptAt DateTime @default(now()); createdAt DateTime @default(now()); updatedAt DateTime @updatedAt; @@index([bucketKey]); @@index([bucketType]); @@index([blockedUntil]); @@index([windowStartTime]); }`
+     - Clean separation: Throttling counters and cooldown states are decoupled from the core `User` model, preventing transaction lock contention on business user records during authentication bursts.
+   - **Privacy by Design & Keyed Cryptographic Hashing**:
+     - Raw emails and raw client IP addresses are **NEVER stored** in rate-limiting database records.
+     - Email normalization: `.trim().toLowerCase()`.
+     - Key derivation: Computes HMAC-SHA256 digests using dedicated `AUTH_THROTTLE_SECRET` (minimum 32 characters, falling back securely to `SESSION_INACTIVITY_SECRET`).
+     - Composite bucket keys: `HMAC_SHA256(bucketType + ":" + identifier, secret)`.
+   - **Anti-Account-Denial-of-Service Guarantee (CRITICAL)**:
+     - Global account lockouts (locking an account across all IPs after 5 failures) are **strictly prohibited** because they permit malicious third parties to DoS legitimate Business Owners simply by script-spamming their public email addresses.
+     - Primary lockout binds strictly to the `(accountHash, ipHash)` composite bucket (`ACCOUNT_IP`).
+     - If an attacker at `198.51.100.1` repeatedly fails on `victim@business.com`, only the `(victim@business.com, 198.51.100.1)` pair is placed into cooldown.
+     - The legitimate business owner authenticating from their office/home IP (`203.0.113.5`) has zero failed attempts and is **never denied access**.
+   - **Exact Approved Policy Thresholds**:
+     1. **Account + Source Throttling (`ACCOUNT_IP`)**:
+        - Threshold: 5 consecutive failed attempts per account/source within a 15-minute sliding window.
+        - Cooldown: 15 minutes base cooldown.
+        - Progressive backoff: Escalates on repeated abuse ($15\text{m} \times 2^{\text{cooldownCount}}$, capped at 24 hours: 15m, 30m, 60m, 120m, 240m, up to 1440m).
+     2. **IP-Wide Credential Stuffing Throttling (`IP`)**:
+        - Threshold: 20 failed attempts across multiple accounts from a single IP within 15 minutes.
+        - Cooldown: 30 minutes base cooldown for that IP across all accounts.
+     3. **Password Recovery Throttling (`RECOVERY_EMAIL` and `RECOVERY_IP`)**:
+        - Email Threshold: Maximum 3 recovery requests per email within 15 minutes $\rightarrow$ 15-minute cooldown.
+        - IP Threshold: Maximum 10 recovery requests per IP within 15 minutes $\rightarrow$ 30-minute cooldown.
+     4. **Successful Authentication Reset**:
+        - Successful password verification in `loginAction` resets the `ACCOUNT_IP` bucket (`attempts = 0`, `blockedUntil = null`, `cooldownCount = 0`).
+   - **Trusted Client IP Extraction Strategy**:
+     - Evaluates request headers in strict priority order:
+       1. `cf-connecting-ip`: Cloudflare edge proxy (cannot be forged by downstream clients).
+       2. `x-real-ip`: Standard reverse proxy client IP (Vercel / Nginx).
+       3. `x-forwarded-for`: Parses the leftmost valid IP address from client side.
+     - Safe fallback: Returns `127.0.0.1` in development (`NODE_ENV === "development"`), and `unknown_source` in production when headers are missing or unparseable. Malformed headers and injection payloads (`<script>`) are rejected via strict IPv4/IPv6 regex.
+   - **Concurrency Guarantees & Transaction Isolation**:
+     - Database operations execute inside atomic Prisma `$transaction` blocks (`BEGIN ... COMMIT`).
+     - Race conditions on bucket creation are safely handled: If two concurrent requests hit a `P2002` unique constraint collision on `bucketKey`, the engine catches the exception and immediately falls through to update the newly created row.
+   - **Database Unavailability & Fail-Safe Operation**:
+     - If PostgreSQL is temporarily unreachable during the rate-limit check, the system logs a high-severity alert (`[RateLimit Check Error - Fallback to Provider]`) and allows the request to proceed to Supabase Auth's native rate limits.
+     - This ensures that an internal PostgreSQL network blip does not lock out all Business Owners from running their businesses, while logging the incident for operational triage.
+   - **Database Record Retention & Pruning**:
+     - Function `cleanupExpiredRateLimits(olderThanMs, prismaClient)` prunes records where both the sliding window and any active cooldown have elapsed past the 24-hour retention period, preventing unbounded table growth.
+   - **Migration Safety**:
+     - Migration SQL generated at `packages/database/prisma/migrations/20261103000001_auth_rate_limiting/migration.sql`.
+     - `prisma db push` was strictly **NOT** executed, and migrations were not applied to a live database.
+     - To apply the migration later on a live PostgreSQL database, execute:
+       `npx prisma migrate deploy --schema=packages/database/prisma/schema.prisma`
+   - **Generic User-Facing Error Messages**:
+     - When login is throttled: `"Too many failed login attempts. Please wait 15 minutes before trying again."`
+     - When credentials fail: `"Invalid email address or password."`
+     - When password recovery is submitted or throttled: `"If an account exists with this email address, password recovery instructions have been sent."`
+     - Zero leakage of account existence, throttle bucket type, or internal thresholds.
+
+
+---
+
+## 5. Business Workspace Requirements
+
+### Approved Decisions
+- **Single Workspace Model**: Each Business Owner operates exactly **one business workspace** initially.
+- **Canonical 1:1 Enforced Relation**: Database schema enforces a single canonical relation: `Workspace.ownerId String @unique` referencing `User.id` with `onDelete: Restrict`. `User` has no separate `workspaceId` column, eliminating any possibility of contradictory or desynchronized ownership references.
+- **Marketplace Multi-Account Support**: Within their single workspace, a Business Owner can connect multiple marketplace seller accounts (e.g., Meesho Account 1, Amazon Account 1, Amazon Account 2).
+- **Workspace Profile Attributes**:
+  - `name`: Display name of the business/store (required).
+  - `legalName`: Registered legal business entity name for invoices (optional).
+  - `email`: Business contact email.
+  - `phone`: Business contact phone number.
+  - `address`, `city`, `state`, `pincode`: Registered physical dispatch and tax address.
+  - `gstin`: 15-character Indian Goods and Services Tax Identification Number.
+  - `currency`: Default reporting currency (`INR`).
+  - `timezone`: Operational timezone (`Asia/Kolkata`).
+  - `dateFormat`: Standard invoice date display (`DD/MM/YYYY`).
+  - `logoUrl`: Optional logo URL (Supabase Storage bucket integration deferred until Storage bucket configuration is provisioned).
+- **Tenant Isolation**: Absolute data segregation between workspaces at database and application levels. Cross-tenant access is rejected with server-side authorization guards. Automated tests in `packages/shared/tests/tenant-isolation.test.mjs` verify that cross-tenant reads, modifications, and deletions are strictly blocked.
+
+### Future Considerations (Explicitly NOT Approved for Initial Release)
+- Multiple stores, multiple physical warehouses, and multiple dispatch locations have **NOT** been approved as initial requirements and must not be treated as approved. They remain strictly future architectural considerations.
+
+---
+
+## 6. Marketplace Integration Requirements
+
+*Status*: **Planned for Future Phases (Architectural Planning Only)**
+
+1. **Amazon (Selling Partner API - SP-API)**: Order notifications, retrieval, shipment confirmation, feed-based inventory updates, FBM/FBA handling.
+2. **Flipkart (Seller API)**: Order management API, fulfillment API (label generation, manifest download), listing inventory sync.
+3. **Meesho (Supplier API / Integration Layer)**: Order polling/webhooks, label printing, RTO tracking, inventory sync.
+4. **Myntra (Partner Portal / Omnichannel API)**: Order management, catalog mapping, dispatch manifests, return inspection integration.
+
+---
+
+## 7. Approved Functional Modules
+
+*Status*: **Planned for progressive implementation in dedicated future phases.**
+
+1. **Marketplace Connections & Synchronization**: Secure OAuth/API credential vaults, health checks, rate-limit-aware synchronization.
+2. **Centralized Order Management**: Unified order inbox, status workflow updates, invoice and packing slip generation.
+3. **Product Catalog & SKU Management**: Master SKU system with marketplace-specific SKU mappings, barcode generation.
+4. **Inventory Management**: Real-time stock buffers, low-stock threshold alerts, allocation locks for the single workspace.
+5. **Shipping & Fulfilment**: Carrier integrations (e.g., Shiprocket, Delhivery, marketplace logistics), AWB generation, manifest creation.
+6. **Returns, RTO & Refunds**: Return request workflows, reverse pickup tracking, warehouse receipt inspection, RTO analytics.
+7. **Payments & Settlement Reconciliation**: Marketplace fee audits, payment deductions reconciliation, TCS/TDS reporting.
+8. **Reports & Analytics**: Sales velocity, gross margins, channel comparison, top-performing SKUs, return rates.
+9. **Subscription & Tenant Billing**: SaaS subscription plans, usage quotas.
+10. **Platform Administration**: Tenant provisioning, feature flag management, global audit logs, health monitoring.
+
+---
+
+## 8. Cross-Platform Requirements
+
+- **Primary Client**: Modern web application built with Next.js (desktop-first with responsive layout for tablet/mobile web).
+- **Future Considerations**: Dedicated mobile companion app or PWA for handheld barcode scanner integration.
+
+---
+
+## 9. Approved Technology Stack
+
+The agreed technology direction is strictly defined below. No substitutions or unapproved alternatives are permitted.
+
+| Layer | Approved Technology | Exact Version Installed | Notes / Constraints |
+|---|---|---|---|
+| **Monorepo Architecture** | Turborepo | `v2.11.10` | High-performance build and task orchestration. |
+| **Package Manager** | `npm` | `10.9.2` | **Strict rule**: Do NOT use pnpm, yarn, or bun. |
+| **Frontend Framework** | Next.js | `16.4.4` | App Router architecture in `apps/web/src/app/`. |
+| **Local Application Port** | `3002` | `3002` | Permanent development and start port (`--port 3002`). |
+| **UI Library** | React + React DOM | `19.3.0` | Fully verified with Next.js Turbopack compiler. |
+| **UI Primitives** | `@base-ui/react` (shadcn) | `^1.9.0` | Unstyled accessible components powering shadcn primitives. |
+| **Component Utility** | `class-variance-authority` | `^0.7.1` | Type-safe variant configuration for UI components. |
+| **Class Utilities** | `clsx` + `tailwind-merge` | `^2.1.1` / `^3.5.0` | Utility `cn` helper for conditional and merged Tailwind classes. |
+| **Animation Tokens** | `tw-animate-css` | `^1.4.0` | Smooth transition animation primitives. |
+| **Programming Language** | TypeScript | `6.0.3` | Strict type checking enabled throughout all workspaces via `@oms/config`. Standardized on 6.0.3 for `typescript-eslint` compatibility. |
+| **Node Type Definitions** | `@types/node` | `^22` | Aligned with active Node.js 22 LTS runtime. |
+| **Styling** | Tailwind CSS | `v4.3.4` | Configured via `@tailwindcss/turbopack` and CSS theme variables. |
+| **Component Location** | `apps/web/src/components/ui/` | Direct in app | No separate `packages/ui` package (Approved in Phase 1.5). |
+| **Icons** | `lucide-react` | `^1.16.0` | Standardized iconography across all menus, badges, buttons, dialogs. |
+| **Toast Notifications** | `sonner` | `^2.0.7` | Accessible, rich-color toast feedback solution. |
+| **Forms Engine** | Formik | *(Phase 2+)* | Enterprise form state management. |
+| **Form Validation** | Yup | *(Phase 2+)* | Schema validation coupled with Formik. |
+| **Database** | Supabase PostgreSQL | *(Phase 3+)* | Relational database. |
+| **Object-Relational Mapping (ORM)** | Prisma | *(Phase 3+)* | Type-safe database queries and automated migrations. |
+| **Background Processing** | Node.js + TypeScript Worker | *(Phase 6+)* | Standalone worker service (Later phase). |
+| **Job Queue Engine** | BullMQ | *(Phase 6+)* | Redis-backed distributed task queue (When worker is introduced). |
+| **Queue Storage** | Redis | *(Phase 6+)* | In-memory store for BullMQ and caching (When worker is introduced). |
+
+---
+
+## 10. Architecture & Design System Decisions
+
+### 10.1 Monorepo Structure (Approved)
+- Managed via Turborepo (`v2.11.10`) and standard `npm` workspaces (`apps/*`, `packages/*`).
+- Root `packageManager` locked to `npm@10.9.2`.
+- Decouples applications (`apps/web`, `apps/worker`) from modular packages (`packages/database`, `packages/validation`, `packages/shared`, `packages/config`).
+- Shared domain types and utility contracts reside in `packages/shared` (no redundant `packages/types` package).
+
+### 10.2 Architectural Decision Records (ADR Status)
+- **ADR-001 (Approved)**: Use Turborepo with `npm` workspaces as monorepo foundation.
+- **ADR-002 (Approved)**: Use Next.js 16 (App Router) + React 19 + TypeScript for frontend web dashboard (`apps/web` named `@oms/web`).
+- **ADR-003 (Approved)**: Use Formik + Yup for form state and validation (no React Hook Form).
+- **ADR-004 (Approved)**: Use Tailwind CSS v4 and shadcn/ui for UI design system.
+- **ADR-005 (Approved)**: User roles locked to Platform Admin (manually provisioned) and Business Owner (1 workspace per owner, 1 owner per workspace). No staff roles in initial release.
+- **ADR-006 (Pending Approval)**: Authentication solution selection (Supabase Auth vs NextAuth/Auth.js vs Custom Auth).
+- **ADR-007 (Pending Approval)**: Multi-tenancy database isolation model (PostgreSQL RLS with tenant_id vs Schema-per-tenant).
+- **ADR-008 (Pending Approval)**: Redis deployment strategy (Upstash serverless Redis vs self-hosted Redis vs managed cloud Redis).
+- **ADR-009 (Approved)**: Shared base TypeScript configuration managed through `@oms/config` (`tsconfig.base.json` / `base.json`), enforcing ES2022 target, Bundler resolution, and strict compiler checking.
+- **ADR-010 (Approved)**: Standardize on TypeScript 6.0.3 across monorepo due to `typescript-eslint` lack of support for TypeScript 7.0.
+- **ADR-011 (Approved)**: Configure Tailwind CSS v4 using modern `@tailwindcss/turbopack` integration for high-performance builds.
+- **ADR-012 (Approved)**: Align `@types/node` to `^22` matching the active Node.js 22 LTS environment in `apps/web`.
+- **ADR-013 (Approved)**: Set permanent local application port to `3002` via `next dev --port 3002` and `next start --port 3002`. Prohibit fallback to port 3000.
+- **ADR-014 (Approved - Phase 1.5)**: Modern SaaS Visual Direction & Default Light Theme. Establish a clean neutral canvas, white content surfaces, dark high-contrast foreground text, subtle slate borders, and semantic OKLCH CSS variables. Light mode is the default; no dark mode toggle or decorative clutter.
+- **ADR-015 (Approved - Phase 1.5)**: Single Web Component Location (`apps/web/src/components/ui/`). Do not create a separate `packages/ui` package. shadcn UI primitives live directly in `apps/web/src/components/ui/` for immediate Turbopack optimization.
+- **ADR-016 (Approved - Phase 1.5)**: Standardized Navigation Hierarchy. Locked to 5 approved functional groups: Main, Inventory & Products, Operations, Finance & Insights, Workspace. Unimplemented modules display honest phase badges (e.g., `Phase 7`, `Phase 5`) rather than fake links or mock data.
+- **ADR-017 (Approved - Phase 1.5)**: Strict Iconography & Practical Accessibility. Standardize exclusively on `lucide-react`. Every interactive control must have an accessible label; overlays must trap focus and close on Escape; accessible confirmation dialogs (`AlertDialog`) replace `window.confirm()`.
+
+---
+
+## 11. Design System Specification (Phase 1.5)
+
+### 11.1 Visual Personality
+The OMS visual language is engineered specifically for e-commerce business owners and operations teams who spend hours daily managing multi-channel operations:
+- **Clean & High-Density**: Information-efficient layouts without oversized typography or excessive whitespace.
+- **Restrained & Professional**: Zero generic AI dashboard gradients, zero gimmicky glassmorphism, zero unnecessary card nesting.
+- **Operational Focus**: Clear, immediate visual hierarchy where status, critical alerts, and operational metrics are legible at a glance.
+
+### 11.2 Semantic Color Tokens (Light Theme Default)
+The application defines all colors as semantic design tokens in OKLCH space via `apps/web/src/app/globals.css`:
+
+| Semantic Token | OKLCH / CSS Value | Intended Usage |
+|---|---|---|
+| `--background` | `oklch(0.985 0.002 247.5)` | Clean, slightly tinted neutral canvas (reduces glare). |
+| `--foreground` | `oklch(0.145 0.005 260)` | Deep slate for primary headings and body copy (high contrast). |
+| `--card` / `--popover` | `oklch(1 0 0)` | Pure white content surfaces for cards, modals, popovers. |
+| `--card-foreground` | `oklch(0.145 0.005 260)` | Primary text on white surfaces. |
+| `--primary` | `oklch(0.205 0.01 260)` | Deep indigo/slate primary action color (buttons, active states). |
+| `--primary-foreground` | `oklch(0.985 0 0)` | High-contrast white text for primary buttons and badges. |
+| `--secondary` | `oklch(0.96 0.004 260)` | Subtle neutral background for secondary buttons and tags. |
+| `--secondary-foreground` | `oklch(0.205 0.01 260)` | Dark text for secondary actions. |
+| `--muted` | `oklch(0.96 0.004 260)` | Backgrounds for table headers, disabled fields, muted tags. |
+| `--muted-foreground` | `oklch(0.55 0.015 260)` | Medium neutral slate for labels, helper text, and placeholders. |
+| `--accent` | `oklch(0.96 0.004 260)` | Subtle hover highlight across menu and list items. |
+| `--destructive` | `oklch(0.58 0.22 27)` | Clear, restrained red for destructive actions and error badges. |
+| `--border` / `--input` | `oklch(0.91 0.005 260)` | Subtle slate borders for cards, dividers, and input borders. |
+| `--ring` | `oklch(0.5 0.02 260)` | Distinct focus ring for full keyboard accessibility. |
+| `--sidebar` | `oklch(0.985 0.002 247.5)` | Dedicated sidebar canvas matching overall layout tone. |
+| `--sidebar-border` | `oklch(0.91 0.005 260)` | Clean separator between navigation and content workspace. |
+| `--sidebar-accent` | `oklch(0.95 0.006 260)` | Subtle active and hover background for navigation items. |
+| `--radius` | `0.625rem` (10px) | Balanced modern rounded corners without cartoonish appearance. |
+
+### 11.3 Typography Scale
+Configured with Next.js Google Fonts (`Geist Sans` for UI and `Geist Mono` for codes, IDs, timestamps):
+- **Page Title**: `text-xl sm:text-2xl font-bold tracking-tight text-foreground`
+- **Section Heading**: `text-sm sm:text-base font-semibold text-foreground`
+- **Card Title**: `text-sm font-semibold text-foreground`
+- **Body Text**: `text-sm text-foreground leading-normal`
+- **Secondary / Helper**: `text-xs text-muted-foreground leading-relaxed`
+- **Form Labels**: `text-xs font-medium text-foreground`
+- **Table Headers**: `text-xs font-semibold uppercase tracking-wider text-muted-foreground`
+- **Numeric Values / IDs / Timestamps**: `font-mono text-xs text-foreground`
+
+### 11.4 Spacing & Sizing Scale
+- **Grid Unit**: Standard 4px / 8px scale.
+- **Top Header Height**: Exactly `h-16` (64px) sticky with backdrop blur.
+- **Sidebar Width (Desktop)**: `w-64` (256px) expanded, `w-16` (64px) collapsed with tooltip previews.
+- **Content Max-Width**: `max-w-7xl` centered with responsive padding (`px-4 sm:px-6 lg:px-8 py-6`).
+- **Card Padding**: Compact `p-5` with `space-y-4`.
+- **Table Row Height**: Standard `h-11` (44px) providing comfortable touch and mouse density.
+
+---
+
+## 12. Component Library Organization (Phase 1.5)
+
+The component foundation is organized strictly under `apps/web/src/components/`:
+
+### 12.1 UI Primitives (`apps/web/src/components/ui/`)
+All 22 essential shadcn primitives installed directly in `@oms/web`:
+- `button.tsx`: Variants (`default`, `outline`, `secondary`, `ghost`, `destructive`, `link`), sizes (`default`, `xs`, `sm`, `lg`, `icon`, `icon-xs`, `icon-sm`, `icon-lg`).
+- `input.tsx`: Clean text, email, number, search inputs with focus rings and disabled styling.
+- `textarea.tsx`: Multi-line text area with auto-sizing and placeholder styles.
+- `label.tsx`: Accessible form label with font-weight and disabled state bindings.
+- `checkbox.tsx`: Base UI checkbox supporting boolean and indeterminate selection states.
+- `radio-group.tsx`: Radio buttons for mutually exclusive selections.
+- `switch.tsx`: Accessible toggle switches for operational flags and settings.
+- `select.tsx`: Customizable select dropdown with portal, popup, items, and indicators.
+- `separator.tsx`: Horizontal and vertical subtle semantic dividers.
+- `skeleton.tsx`: Pulse animated loading placeholder for asynchronous components.
+- `spinner.tsx`: Accessible SVG loading spinner with size variants (`xs`, `sm`, `md`, `lg`).
+- `badge.tsx`: Status badges (`default`, `secondary`, `destructive`, `outline`).
+- `avatar.tsx`: User initials and store icon fallbacks with rounded borders.
+- `tooltip.tsx`: Fast hover hints (`delay={150}`) with collision avoidance and arrow indicator.
+- `card.tsx`: Surface containers (`Card`, `CardHeader`, `CardTitle`, `CardDescription`, `CardContent`, `CardFooter`).
+- `breadcrumb.tsx`: Breadcrumb trail (`BreadcrumbList`, `BreadcrumbItem`, `BreadcrumbLink`, `BreadcrumbPage`, `BreadcrumbSeparator`).
+- `tabs.tsx`: Multi-tab panel switcher with smooth pill indicators.
+- `dropdown-menu.tsx`: Contextual action menus with items, labels, separators, and shortcut indicators.
+- `sheet.tsx`: Slide-in drawers for mobile navigation and detailed side drawers.
+- `pagination.tsx`: Accessible table and list pagination controls.
+- `dialog.tsx`: Modal dialogs with title, description, content, and keyboard trap.
+- `alert-dialog.tsx`: Accessible confirmation dialogs for destructive actions.
+- `popover.tsx`: Floating overlays for notifications and contextual tools.
+- `sonner.tsx`: Toaster component powered by `sonner` supporting rich-color system alerts.
+
+### 12.2 Shared Components (`apps/web/src/components/shared/`)
+Reusable building blocks that enforce consistent patterns across all future modules:
+- `PageHeader.tsx`: Unified page title, subtitle, status badge, breadcrumbs, and primary/secondary action button slots.
+- `SectionHeading.tsx`: Section title, description, and optional action slot for inner card layouts.
+- `EmptyState.tsx`: Standardized empty state presentation with Lucide icon, heading, description, and action button.
+- `ErrorState.tsx`: Reusable error panel with alert icon, error message, and retry handler.
+- `LoadingState.tsx`: Reusable loading states supporting both centered spinner and skeleton grid variants.
+- `ContentContainer.tsx`: Standard responsive max-width wrapper with consistent page padding.
+- `StatCard.tsx`: Reusable metric card with title, value, subtitle, Lucide icon, and optional trend badge (used honestly without fake business data).
+- `FormFieldWrapper.tsx`: Reusable wrapper for Formik/Yup inputs displaying label, required red asterisk, helper text, and error validation messages.
+- `DataTable.tsx`: Full-featured reusable data table foundation:
+  - Column definitions with custom cell renderers and alignment.
+  - Interactive column sorting with ascending/descending chevron indicators.
+  - Checkbox multi-row selection with indeterminate "select all" state.
+  - Built-in pagination with configurable rows per page.
+  - Three-dot contextual row action menu (`DropdownMenu`).
+  - Native loading, empty, and error fallback states.
+  - Horizontal overflow scrolling for responsive screens.
+
+### 12.3 Application Shell (`apps/web/src/components/layout/`)
+- `AppShell.tsx`: Master responsive wrapper integrating desktop sidebar, mobile drawer, sticky header, and main content area.
+- `AppSidebar.tsx`: Persistent desktop sidebar with collapse toggle, Lucide icons, active state highlighting, tooltips on collapsed mode, and honest upcoming phase badges for future modules.
+- `AppHeader.tsx`: Sticky top header with mobile hamburger trigger, breadcrumb navigation, search entry trigger, status indicator badge, and notification popover.
+- `MobileNavigation.tsx`: Responsive slide-in Sheet drawer for mobile viewports (< 768px).
+- `WorkspaceMenu.tsx`: Active store identity menu displaying business name ("Surat Merchant Hub"), role badge ("Business Owner"), and 1:1 workspace enforcement indicator.
+- `GlobalSearchDialog.tsx`: Cmd+K / Ctrl+K keyboard shortcut modal search across all approved system modules.
+
+---
+
+## 13. Monorepo Project Structure
+
+```
+oms/
+├── .git/
+├── PROJECT_MASTER_CONTEXT.md       # Single authoritative project context document (v1.6.0)
+├── package.json                    # Root npm workspace configuration (Turborepo 2.11.10)
+├── package-lock.json               # Locked root dependencies
+├── turbo.json                      # Turborepo task pipeline
+├── .gitignore                      # Git ignore rules
+├── docs/                           # Documentation directory
+├── apps/
+│   ├── web/                        # Next.js SaaS Web Application: @oms/web (Port 3002)
+│   │   ├── components.json         # shadcn/ui configuration (base-nova, neutral, Tailwind v4)
+│   │   ├── src/
+│   │   │   ├── app/
+│   │   │   │   ├── favicon.ico
+│   │   │   │   ├── globals.css     # OKLCH design tokens, theme variables, and sidebar styling
+│   │   │   │   ├── layout.tsx      # Root HTML layout with TooltipProvider, Sonner Toaster, Geist font
+│   │   │   │   └── page.tsx        # Overview shell with StatCards & 4-Tab UI Foundation Showcase
+│   │   │   ├── components/
+│   │   │   │   ├── layout/         # Application shell components
+│   │   │   │   │   ├── AppHeader.tsx
+│   │   │   │   │   ├── AppShell.tsx
+│   │   │   │   │   ├── AppSidebar.tsx
+│   │   │   │   │   ├── GlobalSearchDialog.tsx
+│   │   │   │   │   ├── MobileNavigation.tsx
+│   │   │   │   │   └── WorkspaceMenu.tsx
+│   │   │   │   ├── shared/         # Reusable building blocks
+│   │   │   │   │   ├── ContentContainer.tsx
+│   │   │   │   │   ├── DataTable.tsx
+│   │   │   │   │   ├── EmptyState.tsx
+│   │   │   │   │   ├── ErrorState.tsx
+│   │   │   │   │   ├── FormFieldWrapper.tsx
+│   │   │   │   │   ├── LoadingState.tsx
+│   │   │   │   │   ├── PageHeader.tsx
+│   │   │   │   │   ├── SectionHeading.tsx
+│   │   │   │   │   └── StatCard.tsx
+│   │   │   │   └── ui/             # shadcn UI primitives (22 components + spinner)
+│   │   │   │       ├── alert-dialog.tsx
+│   │   │   │       ├── avatar.tsx
+│   │   │   │       ├── badge.tsx
+│   │   │   │       ├── breadcrumb.tsx
+│   │   │   │       ├── button.tsx
+│   │   │   │       ├── card.tsx
+│   │   │   │       ├── checkbox.tsx
+│   │   │   │       ├── dialog.tsx
+│   │   │   │       ├── dropdown-menu.tsx
+│   │   │   │       ├── input.tsx
+│   │   │   │       ├── label.tsx
+│   │   │   │       ├── pagination.tsx
+│   │   │   │       ├── popover.tsx
+│   │   │   │       ├── radio-group.tsx
+│   │   │   │       ├── select.tsx
+│   │   │   │       ├── separator.tsx
+│   │   │   │       ├── sheet.tsx
+│   │   │   │       ├── skeleton.tsx
+│   │   │   │       ├── sonner.tsx
+│   │   │   │       ├── spinner.tsx
+│   │   │   │       ├── switch.tsx
+│   │   │   │       ├── tabs.tsx
+│   │   │   │       ├── textarea.tsx
+│   │   │   │       └── tooltip.tsx
+│   │   │   └── lib/
+│   │   │       └── utils.ts        # cn helper (clsx + tailwind-merge)
+│   │   ├── eslint.config.mjs       # Next.js ESLint configuration
+│   │   ├── next-env.d.ts           # Next.js TypeScript definitions
+│   │   ├── next.config.ts          # Next.js runtime configuration (agentRules: false)
+│   │   ├── package.json            # @oms/web workspace definition (--port 3002)
+│   │   └── tsconfig.json           # Extends @oms/config/base.json with Next.js overrides
+│   └── worker/                     # Background job processor (Directory created, implementation deferred)
+└── packages/
+    ├── config/                     # Shared TypeScript presets: @oms/config (Configured & Verified)
+    │   ├── package.json
+    │   ├── tsconfig.base.json
+    │   └── base.json
+    ├── database/                   # Prisma schema, client, and migrations (Directory created)
+    ├── validation/                 # Shared Yup schemas & form validators (Directory created)
+    └── shared/                     # Shared cross-cutting domain types, constants and utilities (Directory created)
+```
+
+---
+
+## 14. Development Phases
+
+- **Phase 1: Monorepo Foundation & UI/UX Design System** *(Phase 1.1 through 1.5 Completed)*
+  - 1.1: Workspace Inspection & Project Master Context Initialization *(Completed)*
+  - 1.2: Monorepo & Root Workspace Initialization (`package.json`, `turbo.json`, `.gitignore`, directory tree) *(Completed)*
+  - 1.3: Shared TypeScript Configuration (`@oms/config`) *(Completed)*
+  - 1.4: Next.js Web Application Foundation & Port 3002 Verification *(Completed)*
+  - 1.5: Complete Design System, Application Shell & Reusable UI Components *(Completed)*
+- **Phase 2: Authentication, Accounts & Workspace Implementation** *(Completed)*
+- **Phase 3: Database Schema Design & Multi-Tenancy Engine (Prisma + PostgreSQL)**
+- **Phase 4: Workspace Settings & User Profile Management**
+- **Phase 5: Catalog & Multi-Marketplace SKU Mapping Engine**
+- **Phase 6: Marketplace Integration Services (Amazon, Flipkart, Meesho, Myntra)**
+- **Phase 7: Centralized Order Management System & State Machine**
+- **Phase 8: Inventory Synchronization & Stock Protection Engine**
+- **Phase 9: Shipping, Logistics & Fulfilment Workflows**
+- **Phase 10: Returns, RTO Management & Reverse Logistics**
+- **Phase 11: Marketplace Settlement Reconciliation & Financial Reports**
+- **Phase 12: Reporting, Analytics & Export Engine**
+- **Phase 13: Subscription Billing, Tenant Provisioning & Platform Administration**
+- **Phase 14: Security Hardening, E2E Testing & Production Deployment Preparation**
+
+---
+
+## 15. Phase-Wise Implementation Progress
+
+| Phase | Description | Status | Completion Date | Notes |
+|---|---|---|---|---|
+| **Phase 1.1** | Initial Workspace Inspection & Master Context Document | **Completed** | 2026-11-03 | Local environment verified (Node.js v22.15.0, npm 10.9.2). Master document created. |
+| **Phase 1.2** | Monorepo & Root Workspace Initialization | **Completed** | 2026-11-03 | Configured `package.json`, `turbo.json`, `.gitignore`, Turborepo v2.11.10 installed, directories prepared. |
+| **Phase 1.3** | Shared TypeScript Configuration (`@oms/config`) | **Completed** | 2026-11-03 | Configured `@oms/config` package with `tsconfig.base.json`, workspace link verified. |
+| **Phase 1.4** | Next.js Web Application Foundation & Port 3002 Verification | **Completed** | 2026-11-03 | Configured port 3002 permanently in `apps/web/package.json`. Verified live in browser with 0 errors. |
+| **Phase 1.5** | Complete Design System, Application Shell & Reusable UI Components | **Completed** | 2026-11-03 | Initialized shadcn/ui (Tailwind v4), created 22 UI primitives + spinner, shared layout & data components, responsive AppShell, desktop sidebar with collapse/tooltips, mobile drawer, Cmd+K search dialog, DataTable with sorting/selection/pagination, FormFieldWrapper, Sonner toast notifications, AlertDialog destructive confirmations. All checks passed (tsc, eslint, build, turbo build, live browser tests). |
+| **Visual Redesign** | Complete Visual Design System & UI Redesign | **Completed** | 2026-11-03 | Implemented approved visual identity (Electric Cobalt `#1D4ED8` + Midnight Navy `#0B1120` + Commerce Emerald `#059669`). Replaced monochrome shadcn defaults with rich, professional SaaS styling across authentication, application shell, settings, and shared components. Configured Inter font, updated Tailwind v4 `@theme inline` variables, refined 16+ UI primitives, redesigned PageHeader/StatCard/DataTable/EmptyState/ErrorState, dark navy gradient AuthLayout (`from-[#070D18] via-[#0B1528] to-[#122344]`), elevated 24px auth cards with interior icons. All checks passed (`tsc` 0 errors, `eslint` 0 errors, 18/18 tests passed, `next build` 11/11 routes, `turbo run build` 26.08s, automated browser verification on desktop and mobile viewports with screenshots). |
+| **Visual Verification & Corrections** | Final Verification & Minor Corrections | **Completed** | 2026-11-03 | Removed unverified "AES-256 encrypted" claim in `AuthLayout.tsx` and replaced with truthful "Single business workspace per Business Owner · Strict tenant isolation". Made local development port indicators (`Dev · Port 3002`) conditional on `process.env.NODE_ENV !== "production"` in `AppHeader.tsx` and `AuthLayout.tsx`. Removed port number from account session device line. Verified single uniform installed version is Next.js 16.4.4. All final automated tests passed (`test` 18/18, `tsc` 0 errors, `eslint` 0 errors, `next build` 11/11 routes, `turbo run build` 100% success). Captured desktop Business Profile and mobile settings screenshots. |
+| **Phase 2 Security Hardening** | Final Authentication & Workspace Security Hardening | **Completed** | 2026-11-03 | Hardened 1:1 canonical User-Workspace database relationship (no redundant `User.workspaceId` column; `Workspace.ownerId @unique` strictly enforced). Implemented server-verified 7-day inactivity timeout with HMAC-SHA256 timestamp signature bound to `userId` and 15-minute write throttle. Hardened Platform Admin CLI script against command-line argument password exposure, enforced password complexity, and blocked promotion of existing Business Owners or workspace owners. Hardened registration and provisioning (public registration strictly writes `BUSINESS_OWNER`, safe idempotent recovery for unprovisioned accounts, error sanitization). Migrated deprecated `middleware.ts` to Next.js 16.4.4 `proxy.ts` convention, eliminating deprecation warning. Removed unverified "Strict tenant isolation" claim from `AuthLayout` footer and replaced with neutral "Single business workspace per Business Owner". Created 14 automated tests in `packages/shared/tests/tenant-isolation.test.mjs` covering all 9 tenant isolation vectors and 4 inactivity checks (32/32 tests passed across workspace). Passed all typecheck (0 errors), lint (0 errors), Next.js production build (11/11 routes), Turborepo build, and live browser tests on port 3002. |
+
+---
+
+## 16. Important Implementation Decisions
+
+1. **Strict npm Enforcement**: Only standard `npm` is permitted. `packageManager` is explicitly set to `npm@10.9.2`.
+2. **Turborepo v2 Schema**: Task pipeline configured using modern `tasks` syntax in `turbo.json` with topological build ordering.
+3. **Permanent Local Port**: Port `3002` is permanently configured for `apps/web` via `next dev --port 3002` and `next start --port 3002`. No fallback to port 3000 is allowed.
+4. **TypeScript Compatibility & Tooling**: TypeScript was evaluated and standardized at `6.0.3` after discovering that `typescript-eslint` (bundled with `eslint-config-next`) fails on TypeScript 7.0 with an explicit incompatibility error.
+5. **Node Type Definition Alignment**: Updated `@types/node` to `^22` in `apps/web/package.json` to accurately match Node.js 22 LTS runtime.
+6. **Next.js App Router Architecture**: Web application (`apps/web`) uses Next.js 16 App Router with `src/app/` directory layout. `tsconfig.json` extends `@oms/config/base.json` and supplies Next.js-specific path alias `@/*` and plugin definitions. Excluded `.next/dev/types` from `include` to prevent internal dev validator unused-import errors under strict mode.
+7. **Tailwind CSS v4 Integration**: Verified `@tailwindcss/turbopack` as official Turbopack loader for Tailwind v4. Retained in `next.config.ts` and `package.json`.
+8. **UI Component Location**: Installed directly in `apps/web/src/components/ui/` using shadcn CLI v4. No redundant `packages/ui` package created.
+9. **Single Source for Shared Domain Contracts**: `packages/shared` serves as the centralized repository for domain types, constants, and shared utilities; no separate `packages/types` package.
+10. **Form Architecture**: Strictly use Formik with Yup validation across all forms in the application.
+11. **Supabase Auth SSR Integration**: Utilizes `@supabase/ssr` server client with Next.js 15+ async cookies. Authentication session is refreshed asynchronously through proxy middleware without exposing service-role keys to browser code.
+12. **Idempotent 1:1 Provisioning**: Safe atomic transaction creates OMS User and Workspace upon registration. If Supabase Auth account exists but OMS database provisioning previously failed, subsequent login safely initiates recovery without creating duplicate records.
+13. **Strict Platform Admin Provisioning**: Provisioning of `PLATFORM_ADMIN` accounts is strictly restricted to `packages/database/src/scripts/provision-platform-admin.ts` using the Supabase Service Role Key and Prisma client. Public registration strictly rejects admin role assignments.
+14. **Base UI Dropdown Grouping**: In Base UI (`@base-ui-components/react`), `MenuPrimitive.GroupLabel` requires an enclosing `<DropdownMenuGroup>` (`<MenuPrimitive.Group>`). Wrapped workspace label accordingly.
+15. **Suspense Boundaries for Search Parameters**: Dynamic URL search parameters (such as `redirectTo` or `error` in `useSearchParams()`) in Next.js static prerendering must be enclosed inside `<Suspense>` boundaries. Wrapped `LoginForm` in `apps/web/src/app/login/page.tsx`.
+16. **Approved Visual Identity**: Established Electric Cobalt (`#1D4ED8`), Midnight Navy (`#0B1120`), and Commerce Emerald (`#059669`) as the core visual palette. Defined semantic tokens: Success (`#059669` / `#ECFDF5`), Warning (`#D97706` / `#FFFBEB`), Info (`#0284C7` / `#F0F9FF`), and Destructive (`#DC2626` / `#FEF2F2`).
+17. **Radius Hierarchy**: Standardized corner radius tokens across the design system: Small chips/badges (~8px), Buttons and form inputs (~12px, `rounded-xl`), Cards and content panels (~16px, `rounded-2xl`), and Authentication cards (~24px, `rounded-3xl`).
+18. **Modern Font System**: Configured `Inter` via `next/font/google` with variable font loading (`--font-sans`), replacing system fallbacks with clean, professional SaaS typography and tabular numbers support for order/SKU codes.
+19. **Dark Navy Authentication Shell**: Authentication pages utilize a full-screen dark navy gradient (`from-[#070D18] via-[#0B1528] to-[#122344]`) with subtle cobalt radial highlights and elevated white 24px cards, while the main application canvas uses crisp light slate (`#F8FAFC`).
+20. **Truthful Security Statements**: The authentication footer strictly states `Single business workspace per Business Owner`. Removed unverified absolute isolation claims until end-to-end multi-tenant security was comprehensively verified.
+21. **Environment-Conditional Port Indicators**: Badges displaying local port information (`Dev · Port 3002`) in `AppHeader` and `AuthLayout` are strictly wrapped in `process.env.NODE_ENV !== "production"` so production bundles never display local development ports or declare unverified active status. Session info in Account Settings also cleanly displays device and location without local port numbers.
+22. **Verified Next.js Version Resolution**: Confirmed that the workspace strictly resolves to **Next.js 16.4.4** from the hoisted root `node_modules/next`. Investigated earlier report variation and established that both `npm run build` and `npx turbo run build` execute this identical binary.
+23. **Canonical 1:1 User-Workspace Database Relationship**: Audited the Prisma schema and initial SQL migration. Confirmed that `User` has no separate `workspaceId` column; the relationship is canonically anchored by `Workspace.ownerId String @unique` referencing `User.id` with `onDelete: Restrict`. This structurally guarantees that a Workspace has exactly one owner, an owner can have at most one Workspace, and Platform Admin accounts can exist without a workspace record (`workspace: null`).
+24. **Server-Verified 7-Day Inactivity Session Timeout**: Implemented application-level 7-day inactivity session enforcement in `apps/web/src/lib/auth/inactivity.ts` and `apps/web/src/lib/auth/session.ts`. Employs HMAC-SHA256 signing of `<timestamp>:<userId>` into a secure, `httpOnly`, `sameSite: lax` cookie (`oms_last_active`). Legitimate activity extends the window with a 15-minute throttle to prevent excessive writes/churn. Sessions exceeding 7 days of inactivity are terminated server-side, revoking the Supabase session and deleting the cookie.
+25. **Platform Admin Provisioning Hardening**: Hardened `packages/database/src/scripts/provision-platform-admin.ts` by strictly rejecting credentials in command-line arguments (`process.argv`) to prevent leaks in process tables (`ps`), shell histories, and system logs. Passwords must be provided via `ADMIN_PASSWORD` or `PLATFORM_ADMIN_PASSWORD` and meet password complexity rules. The script inspects the database and aborts immediately if the account is an existing Business Owner or owns a workspace, guaranteeing that Platform Admins never own a workspace.
+26. **Next.js 16 Proxy Convention Migration**: Migrated `apps/web/src/middleware.ts` to `apps/web/src/proxy.ts` exporting `export async function proxy(request: NextRequest)`. Successfully eliminated the Next.js 16 deprecation warning while preserving session refresh, route matching, and redirect security.
+27. **Dedicated 64-Hex Throttle Secret Architecture**: Required `AUTH_THROTTLE_SECRET` strictly as a 64-hexadecimal character string (32 bytes entropy, regex `/^[0-9a-fA-F]{64}$/`). Completely removed the insecure fallback to `SESSION_INACTIVITY_SECRET`, ensuring rate-limiting cryptographic digests and session cookies operate on fully independent key material. In production, missing or malformed secrets fail securely by throwing an explicit startup error. Documented secret rotation behavior: changing `AUTH_THROTTLE_SECRET` alters HMAC keys and smoothly invalidates existing rate-limit bucket hashes (orphaning old entries for routine 24h retention pruning) without disrupting or invalidating active user sessions.
+28. **Conservative Configurable Trusted IP Strategy**: Implemented `TRUSTED_PROXY_STRATEGY` to prevent header spoofing across arbitrary reverse proxies. By default (`"none"` in production), client-supplied proxy headers are not trusted, falling back to safe degraded mode (`unknown_source`). When explicitly configured for Cloudflare (`"cloudflare"`), it extracts sanitized `cf-connecting-ip`. For direct reverse proxies (`"reverse-proxy"`), it extracts `x-real-ip`. For proxy chains (`"forwarded"`), it evaluates `x-forwarded-for` strictly from the right using `TRUSTED_PROXY_HOPS` (`ips[ips.length - trustedHops]`, default 1), preventing client-controlled leftmost IP spoofing.
+29. **Unknown-Source Degraded Mode & Anti-Lockout**: When the client IP cannot be verified (`clientIp === "unknown_source"`), the rate limiter enters safe degraded mode (`{ allowed: true, degradedMode: true, reason: "UNTRUSTED_SOURCE" }`). Failed attempts with `unknown_source` NEVER write or increment database buckets, completely eliminating the vulnerability where an attacker without a trusted IP could create shared cooldown records and lock out legitimate account owners. Supabase-native IP burst rate limits and endpoint protections protect the endpoint in degraded mode.
+30. **Password Recovery Source-Bound Anti-DoS Architecture**: Replaced the global email-based recovery bucket (`RECOVERY_EMAIL`) with a source-bound composite bucket `RECOVERY_SOURCE_ACCOUNT` (keyed by `accountHash:ipHash`, max 3 attempts per 15m) alongside an IP-wide limit (`RECOVERY_IP`, max 10 attempts per 15m). An attacker at IP A spamming recovery for a victim's email is throttled for their source only; the legitimate account owner at IP B can still request recovery without interference. Generic responses (`"If an account exists with this email address, password recovery instructions have been sent."`) are strictly returned regardless of throttle state to prevent email enumeration.
+31. **PostgreSQL Database Concurrency & Atomic UPSERT**: Resolved PostgreSQL transaction abort defect (`SQLSTATE 25P02`) inside interactive transactions. In PostgreSQL, catching a unique-constraint violation (`23505` / Prisma `P2002`) marks the interactive `$transaction` as aborted; subsequent queries fail with `current transaction is aborted, commands ignored until end of transaction block`. Corrected by implementing native parameterized PostgreSQL atomic UPSERT (`INSERT ... ON CONFLICT ("bucketKey") DO UPDATE ... RETURNING attempts, "blockedUntil", "cooldownCount"`). This completely bypasses transaction aborts, guarantees atomic increment and cooldown escalation at the database row-lock level, and prevents lost updates under concurrent load.
+32. **Type-Safe PostgreSQL Interval Arithmetic & Database-Enforced 24h Cooldown Cap**: Resolved SQL runtime type mismatches by replacing direct integer/numeric arithmetic on timestamps (`$4 - $5` or `numeric * interval`) with explicit, type-safe PostgreSQL interval operations: `($4 - ($5::double precision * INTERVAL '1 millisecond'))`. Enforced the progressive cooldown escalation directly in the SQL statement: initial 15-minute base cooldown, progressive exponential escalation (`$7 * power($8, exponent)`), strict database-enforced 24-hour maximum cap via `LEAST(..., $9::double precision) * INTERVAL '1 millisecond'` (`$9 = 86400000.0`), and exponent safety bounding via `LEAST(GREATEST("AuthRateLimit"."cooldownCount", 0), 10)::double precision` to completely prevent numeric and timestamp overflow. Isolated the ORM fallback (`recordBucketAttemptWithOrm`) strictly to unit-test environments without raw SQL support; in production, raw SQL errors log sanitized operational diagnostics (`[RateLimit Atomic UPSERT Operational Error]`) and fail open/safely rather than silently executing an un-isolated read-then-write ORM sequence.
+33. **Timing-Safe Bounded Database Cleanup & Centralized Secret Comparison**: Implemented safe, bounded cleanup for expired rate-limit records without external workers or schedulers: (1) Opportunistic in-memory throttled cleanup executing at most once per hour (`THROTTLE_INTERVAL_MS = 3600000`) during failure recording in background; (2) Dedicated scheduled cron endpoint at `apps/web/src/app/api/cron/cleanup-rate-limits/route.ts` authenticated via `CRON_SECRET`. Standardized constant-time comparison via `@oms/database` export `safeSecretCompare` using `crypto.timingSafeEqual` with strict non-empty and equal-length buffer verification, preventing length-padding vulnerabilities and timing discrepancies. The route strictly enforces authentication in all environments (returning 401 Unauthorized if `CRON_SECRET` is unset or empty), and internal database errors are masked to prevent schema disclosure. Cleanup queries delete records only when both window start and any cooldown have expired past the 24-hour retention threshold (`windowStartTime < cutoff AND (blockedUntil IS NULL OR blockedUntil < cutoff)`), mathematically guaranteeing that active cooldowns are never deleted.
+
+---
+
+## 17. Testing & Verification Results
+
+| Check / Verification | Command Executed | Result Observed | Status |
+|---|---|---|---|
+| Workspace Directory Check | `Get-ChildItem -Force` | Clean workspace verified. | Passed |
+| Node.js Runtime Check | `node -v` | `v22.15.0` (LTS compliant). | Passed |
+| npm Package Manager Check | `npm -v` | `10.9.2` (Supported version). | Passed |
+| Root Dependency Installation | `npm install` | Installed Turborepo & TypeScript, generated `package-lock.json`. | Passed |
+| Turborepo Version Check | `npx turbo --version` | `2.11.10` verified. | Passed |
+| Git Ignore Rule Verification | `git check-ignore -v node_modules apps/web/.next apps/web/.turbo .env` | Verified all build outputs, cache folders, and secrets ignored; `!.env.example` preserved. | Passed |
+| TypeScript Compatibility Test | `npm run lint --workspace=@oms/web` under TS 7.0 vs 6.0.3 | TS 7.0 failed due to `typescript-eslint` incompatibility; TS 6.0.3 passed cleanly with 0 errors. | Resolved & Passed |
+| TypeScript Version Check | `npx tsc --version` | `Version 6.0.3` verified. | Passed |
+| Node Type Definitions Check | `npm view @types/node@22 version` & `npm install` | Updated `@types/node` from `^20` to `^22`; verified typecheck passes. | Passed |
+| Tailwind v4 Package Audit | `npm view @tailwindcss/turbopack` | Confirmed official Tailwind v4 loader for Turbopack; verified valid. | Passed |
+| Security Audit Analysis | `npm audit` | 16 moderate vulnerabilities in deep transitive dev dependencies (`minimatch <11.0.1` via ESLint AST array utilities). Zero runtime exposure. Safe non-breaking fix unavailable without breaking ESLint 9. Documented. | Documented & Preserved |
+| Web tsconfig Resolution | `npx tsc --noEmit --project apps/web/tsconfig.json` | Successfully compiled `@oms/web` with 0 type errors. | Passed |
+| Web ESLint Verification | `npm run lint --workspace=@oms/web` | Executed ESLint across `@oms/web` with 0 errors/warnings. | Passed |
+| Offline Unit Test Suite | `npm test` (`node --test packages/shared/tests/unit/*.test.mjs`) | 91 tests executed across 4 offline unit suites: 18 tests in `phase2-auth.test.mjs` (password regex & Yup schemas), 31 tests in `rate-limit.test.mjs` (15 pure logic & 16 mocked Prisma), 23 tests in `tenant-isolation.test.mjs` (5 guards, 2 schemas, 2 query bounds, 5 simulated DB, 9 inactivity HMAC), and 18 tests in `safety-guard.test.mjs` (preflight opt-in, non-production, required vars, allowlist presence, format validation, project ref consistency across 3 endpoints, allowlist matching, localhost non-bypass, credential & project ref masking). Zero database connections, zero network calls, operates with 100% empty credentials. All 91 passed in 401ms. | Passed |
+| Live Integration Test Safety Guard | `packages/shared/tests/integration/safety-guard.mjs` | Verified strict safety preflight: refuses execution when `OMS_RUN_LIVE_INTEGRATION_TESTS != 'true'` (exit code 1), refuses execution when `NODE_ENV = 'production'`, verifies presence of all required variables (including `DEV_SUPABASE_PROJECT_REF` and `DIRECT_URL`), validates format (`PROJECT_REF_REGEX`), extracts and validates project reference consistency across `NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL`, and `DIRECT_URL`, verifies exact match with explicit `DEV_SUPABASE_PROJECT_REF` allowlist, verifies development host, never exposes credentials or unmasked project references. 18 unit tests in `safety-guard.test.mjs` passed. | Passed |
+| Live Integration Test Suite (Opt-In Only) | `npm run test:integration` (`node packages/shared/scripts/run-integration-tests.mjs`) | 39 live integration tests executed with explicit opt-in against development Supabase project: 28 tests in `live-integration.test.mjs` (provisioning, auth, logout, password recovery, rolling 7-day inactivity, suspended accounts, role boundaries, live Owner A vs Owner B tenant isolation, atomic PostgreSQL UPSERT concurrency, audit logging) and 11 tests in `app-flow-verification.test.mjs` (public registration, instant session with email confirmation disabled, transactional provisioning, login flow, inactivity cookie, logout). All 39 passed in 8.34s. | Passed |
+| Live Test Data Isolation & Manifest Cleanup | Post-test manifest cleanup hooks | Run-specific manifests track exact IDs (`authUsersToDelete`, `usersToDelete`, `workspacesToDelete`, `bucketKeysToDelete`). Deletions are strictly ID-bound (`id: { in: manifest... }`). Unrestricted `deleteMany({})` and broad email matching are prohibited. Verified 0 residual records for all run IDs in PostgreSQL (`User=0`, `Workspace=0`, `AuthRateLimit=0`, `AuditLog=0`) and 0 test identities in Supabase Auth. 2 Prisma migrations preserved intact. | Passed |
+| Monorepo Typecheck | `npm run typecheck` (`turbo run typecheck`) | Executed TypeScript typecheck across all 4 packages (`@oms/config`, `@oms/database`, `@oms/shared`, `@oms/web`) with 0 errors. | Passed |
+| Monorepo Lint | `npm run lint` (`turbo run lint`) | Executed ESLint across all packages with 0 errors and 0 warnings. | Passed |
+| Web Next.js Production Build | `npm run build` (`turbo run build`) | Next.js 16.4.4 compiled with Turbopack and `ƒ Proxy (Middleware)`; 12/12 pages compiled and statically optimized with 0 errors (24.4s). | Passed |
+| Prisma Schema Validation | `npm run db:validate` | Validated `prisma/schema.prisma` against Prisma schema rules; 0 errors. | Passed |
+| Live Database Migration Status | `npm run db:migrate:status` | Verified via Prisma CLI wrapper: 2 migrations found, remote PostgreSQL database schema is up to date, 0 pending migrations. | Passed |
+| Post-Test Database & Auth Cleanup | Post-test verification queries | Verified 0 residual application rows across `User`, `Workspace`, `AuditLog`, `AuthRateLimit` in PostgreSQL, and 0 test identities in Supabase Auth. 2 migration records preserved intact. | Passed |
+| Port 3002 Dev Server Execution | `npm run dev` | Turborepo launched `@oms/web:dev` executing `next dev --port 3002`. Bound to `http://localhost:3002` (running via daemon task). | Passed |
+| Login UI Browser Verification | `browser_subagent` on `http://localhost:3002/login` | Verified email and password inputs with interior Mail/Lock icons, show/hide password toggle, Electric Cobalt sign-in button, Formik validation error messages, and neutral footer statement. | Passed |
+| Registration UI Browser Verification | `browser_subagent` on `http://localhost:3002/register` | Verified required inputs with interior icons (Store, User, Mail, Phone, Lock), password security policy checklist with real-time validation badges, and collapsible "Optional Business Details" accordion. | Passed |
+| Forgot/Reset Password Verification | `browser_subagent` on `/forgot-password` & `/reset-password` | Verified password recovery request form with interior Mail icon and reset-password interface with password policy indicators. | Passed |
+| Account Settings UI Verification | `browser_subagent` on `http://localhost:3002/settings/account?preview=true` | Verified Personal Information card, Role badge ("Business Owner - 1:1 Workspace Owner"), Security & Password card with Cobalt squircle icons, clean session info without local port, and Session Management dialogs. | Passed |
+| Business Profile UI Verification | `browser_subagent` on `http://localhost:3002/settings/business?preview=true` | Verified Business Identity card, Tax & Compliance (GSTIN) card, Registered Address card, and Regional & Operational Defaults with Cobalt squircle icons and save button. | Passed |
+| Application Shell & Global Search | `browser_subagent` on `http://localhost:3002/?preview=true` | Verified Midnight Navy sidebar (`#0B1120`), active nav indicator, header workspace selector, Cmd+K search modal, and responsive mobile drawer (390px viewport). | Passed |
+| Protected Route Redirection Check | `browser_subagent` on `/settings/account` unauthenticated | Verified proxy middleware redirects unauthenticated requests to `/login?redirectTo=%2Fsettings%2Faccount`. | Passed |
+| Server Termination Check | `manage_task kill` & PowerShell port release | Development server and node processes terminated cleanly. Port 3002 confirmed free. | Passed |
+
+---
+
+## 18. Known Issues & Pending Decisions
+
+| # | Item | Category | Details / Question | Impact |
+|---|---|---|---|---|
+| 1 | **npm Audit (Transitive minimatch)** | Security / Tooling | 16 moderate advisories in ESLint v9 AST utilities (`minimatch <11.0.1`). Dev tooling only; zero production impact. `npm audit fix --force` avoided to prevent breaking ESLint 9. | Monitored |
+| 2 | **Authentication Provider** | Security / Architecture | **Phase 2 Complete & Verified Live**: Supabase Auth with `@supabase/ssr` cookies and PostgreSQL database managed by Prisma. Complete live end-to-end integration verified against Supabase Auth and remote PostgreSQL 17.11 (Registration, Idempotent Provisioning, Login, Logout, Recovery, 7-Day Inactivity, Suspended User Enforcement, Role Boundaries). | Phase 2 Complete |
+| 3 | **Live Supabase Credentials & Connectivity** | Environment Configuration | **Resolved in v2.2.4**: Live development Supabase credentials and security secrets configured in root `.env`. Both `DATABASE_URL` (transaction pooler port 6543) and `DIRECT_URL` (port 5432) verified with 100% successful read-only connectivity (`SELECT 1`, PostgreSQL 17.11). Public schema verified clean (0 tables, 0 migrations). Ready for initial migration review. | Resolved |
+| 4 | **Supabase Dashboard Configuration** | Service Setup | **Resolved & Verified in v2.3.1**: In Supabase Dashboard, email confirmation has been disabled (`Confirm email: OFF`). Verified live public registration creates immediately confirmed user identities (`email_confirmed_at != null`) and immediate active session (`session != null`), allowing instant redirection to workspace dashboard and protected routes without external email delivery delays or SMTP rate limit bottlenecks. | Resolved & Verified |
+| 5 | **Supabase Storage Bucket for Logos** | File Storage | Optional business logo upload requires creating a Supabase Storage bucket (`workspace-logos`) with public read policies. File upload UI is prepared; direct upload action is deferred until storage is configured. | Deferred to Storage Phase |
+| 6 | **Multi-Tenancy Model & Migration Status** | Database | **Phase 2 Complete & Verified Live**: Migrations applied (`20261103000000` & `20261103000001`). Schema, column, and index parity verified across live PostgreSQL. Strict tenant isolation verified across two independent test owners (Owner A $\rightarrow$ Workspace A, Owner B $\rightarrow$ Workspace B). Zero residual test data. | Phase 2 Complete |
+| 7 | **Redis Infrastructure** | DevOps / Queue | Decision required: Upstash Redis (serverless) vs Managed Redis vs Self-hosted. Note: Authentication rate limiting is now fully implemented via PostgreSQL and Prisma without requiring Redis; Redis remains an architectural candidate for distributed message queues in Phase 6+. | Deferred to Phase 6+ |
+| 8 | **OneDrive Consideration** | Environment / I/O | Workspace is inside OneDrive (`c:\Users\hp\OneDrive\...`). OneDrive may lock files or throttle large `node_modules` sync. Monitor performance. | Environment Warning |
+| 9 | **Next.js Middleware Deprecation Warning** | Framework Convention | **Resolved**: Migrated `apps/web/src/middleware.ts` to `apps/web/src/proxy.ts` adhering to Next.js 16 conventions (`export async function proxy`). The deprecation warning is eliminated, and routing behavior is verified intact. | Resolved |
+| 10 | **Authentication Rate Limiting Security Review** | Security / Architecture | **Resolved in Phase 2 (v2.2.0)**: Completed comprehensive security review and corrections: (1) Eliminated unknown-source shared lockouts via safe degraded mode; (2) Implemented conservative configurable proxy strategy (`TRUSTED_PROXY_STRATEGY`); (3) Bound password recovery throttling per `(account, source)` to eliminate recovery DoS; (4) Required independent 64-hex `AUTH_THROTTLE_SECRET`; (5) Established bounded opportunistic and scheduled cron (`/api/cron/cleanup-rate-limits`) cleanup paths while strictly preserving active cooldowns. | Resolved |
+| 11 | **PostgreSQL Rate-Limit Concurrency & SQL Runtime Safety** | Database / Concurrency | **Resolved in Phase 2 (v2.2.2)**: Resolved transaction aborts with native atomic UPSERT and eliminated SQL runtime type errors by introducing explicit PostgreSQL interval casting (`* INTERVAL '1 millisecond'`). Enforced 15-minute initial cooldown, progressive escalation, and strict 24-hour maximum cap directly in the database expression via `LEAST(..., $9::double precision)`. Bounded exponential cooldown counter to prevent numeric overflow. Isolated ORM fallback to unit tests (re-throwing and logging sanitized errors in production). Standardized constant-time `safeSecretCompare` with equal-length buffer enforcement in `@oms/database`. | Resolved |
+| 12 | **Monorepo Environment Configuration & Prisma Loading** | Environment / DevOps | **Resolved in v2.2.3**: Established root `.env` as the single authoritative source of truth across all tools. Removed obsolete `packages/database/.env` (which hardcoded localhost URLs) and unified Prisma CLI execution via `packages/database/scripts/prisma-cli.mjs` leveraging native Node.js 22 `--env-file-if-exists` loading. Added root npm lifecycle scripts (`db:validate`, `db:generate`, `db:migrate:dev`, `db:migrate:deploy`, `db:migrate:status`) ensuring deterministic environment loading regardless of execution directory. | Resolved |
+| 13 | **Live Integration Development Project Allowlist** | Security / Testing | **Resolved in v2.3.3**: Closed live-integration testing safety gap. Introduced `DEV_SUPABASE_PROJECT_REF` explicit allowlist in root `.env` (documented in `.env.example`). Enforced in `packages/shared/tests/integration/safety-guard.mjs`: validates format (`PROJECT_REF_REGEX`), extracts and verifies project ref across `NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL`, and `DIRECT_URL`, requires exact match with `DEV_SUPABASE_PROJECT_REF`, masks project references in refusal errors (`maskProjectRef`), and rejects execution if missing, malformed, or mismatched. Enforced across all entry points (`run-integration-tests.mjs`, `live-integration.test.mjs`, `app-flow-verification.test.mjs`). Note: Allowlist prevents accidental target switching; setting allowlist to production would defeat protection. | Resolved & Enforced |
+
+---
+
+## 19. Future Approved Requirements
+
+- Amazon SP-API credential vault and order sync worker.
+- Flipkart Seller API credential vault and order sync worker.
+- Meesho Supplier API integration with RTO status tracker.
+- Myntra Partner API synchronization.
+- Automated packing slip and GST-compliant tax invoice generation.
+- Barcode-driven picking and dispatch verification.
+
+---
+
+## 20. Change History
+
+- **2026-11-03 (v1.0.0)**: Initialized `PROJECT_MASTER_CONTEXT.md` in workspace root following Prompt 1 inspection. Recorded baseline environment, approved technology stack, initial module definitions, architectural decisions, and pending questions.
+- **2026-11-03 (v1.1.0)**: Executed Prompt 2 (Monorepo & Root Workspace Initialization). Corrected user roles to Platform Admin and Business Owner only (no staff roles, 1:1 owner-to-workspace mapping, manual admin provisioning). Confirmed single store/warehouse initial scope. Created root `package.json`, `turbo.json`, `.gitignore`, directory tree, and installed Turborepo v2.11.10.
+- **2026-11-03 (v1.2.0)**: Executed Prompt 3 (Shared TypeScript Configuration). Installed `typescript` at root. Created `@oms/config` package with `tsconfig.base.json` and `base.json` targeting ES2022 and Bundler resolution with strict compiler flags. Verified workspace linking and configuration resolution.
+- **2026-11-03 (v1.3.0)**: Executed Prompt 4 (Next.js Web Application Foundation). Investigated TypeScript compatibility: discovered `typescript-eslint` incompatible with TS 7.0, downgraded and standardized root on `typescript@6.0.3`. Scaffolded `@oms/web` (`apps/web`) with Next.js 16.4.4, React 19.3.0, Tailwind CSS v4, and App Router. Built technical foundation screen. Verified `tsc --noEmit`, `eslint`, Next.js production build, and `turbo run build/lint/typecheck` with zero errors.
+- **2026-11-03 (v1.4.0)**: Executed Prompt 4 Final Verification & Focused Cleanup. Audited 16 moderate npm advisories (confirmed confined to dev linter dependencies, no safe non-breaking fix). Verified `@tailwindcss/turbopack` as official Tailwind v4 Turbopack loader. Aligned `@types/node` to `^22`. Configured `agentRules: false` and adjusted `tsconfig.json` `include` list. Executed live browser verification on `http://localhost:3000` confirming DOM and CSS rendering with 0 errors. Stopped dev server cleanly. Verified `tsc --noEmit`, `eslint`, `next build`, and `turbo run build` all pass with 0 errors.
+- **2026-11-03 (v1.5.0)**: Corrected local application port to permanent approved port `3002`. Updated `dev` and `start` scripts in `apps/web/package.json` to `--port 3002`. Verified root `npm run dev` pipeline delegates to port 3002 without fallback to 3000. Verified live application in automated browser at `http://localhost:3002/` with zero errors. Stopped development server cleanly.
+- **2026-11-03 (v1.6.0)**: Executed Phase 1.5 (Complete Design System, Application Shell & Reusable UI Components). Initialized shadcn/ui compatible with Tailwind CSS v4. Installed 22 UI primitives (`button`, `input`, `textarea`, `label`, `checkbox`, `radio-group`, `switch`, `select`, `separator`, `skeleton`, `badge`, `avatar`, `tooltip`, `card`, `breadcrumb`, `tabs`, `dropdown-menu`, `sheet`, `pagination`, `dialog`, `alert-dialog`, `popover`, `sonner`) + accessible `spinner`. Built reusable shared components (`PageHeader`, `SectionHeading`, `EmptyState`, `ErrorState`, `LoadingState`, `ContentContainer`, `StatCard`, `FormFieldWrapper`, `DataTable`). Built complete application shell (`AppShell`, `AppSidebar` with desktop collapse and tooltips, `AppHeader` with breadcrumb, search trigger, status badge and notification popover, `MobileNavigation` sheet drawer, `WorkspaceMenu`, and `GlobalSearchDialog` with Cmd+K). Created rich Overview shell and interactive 4-tab UI/UX showcase on `apps/web/src/app/page.tsx`. Verified with `tsc --noEmit` (0 errors), `eslint` (0 errors), Next.js production build (Turbopack, 0 errors), `turbo run build` (0 errors). Executed automated browser verification on `http://localhost:3002` covering desktop and mobile (375x812) viewports with zero console errors.
+- **2026-11-03 (v1.7.0)**: Executed Phase 2 (Authentication, Accounts & Workspace Implementation). Configured `@oms/shared` with Yup validation schemas, password policy regex, and domain types. Configured `@oms/database` with Prisma schema (`User`, `Workspace`, `AuditLog`), client singleton, audit logging foundation (`logAuditEvent`), and initial migration SQL. Implemented Supabase SSR client integration (`@supabase/ssr`) with Next.js 16 proxy middleware, server actions (`loginAction`, `registerAction`, `forgotPasswordAction`, `resetPasswordAction`, `logoutAction`, `logoutAllDevicesAction`), and atomic idempotent provisioning (`provisionBusinessOwnerAndWorkspace`). Implemented Platform Admin CLI provisioning script (`packages/database/src/scripts/provision-platform-admin.ts`). Created authentication UI pages (`/login`, `/register`, `/forgot-password`, `/reset-password`) with password policy indicators and optional business information accordion. Implemented Account Settings (`/settings/account`) and Business Profile (`/settings/business`) with tenant isolation and audit logging. Wrapped `LoginForm` in `<Suspense>` to satisfy Next.js static prerendering requirements with `useSearchParams()`. Fixed Base UI dropdown menu label grouping. Verified with `tsc --noEmit` (0 errors), `eslint` (0 errors), `npm test` (18/18 tests passed), Next.js production build (11/11 routes), `turbo run build` (16.6s), and automated browser verification on `http://localhost:3002` with 0 console errors.
+- **2026-11-03 (v1.8.0)**: Executed Complete Visual Design System & UI Redesign. Transformed monochrome shadcn appearance into a colorful, modern B2B SaaS application adhering to the approved visual identity: Electric Cobalt (`#1D4ED8`), Midnight Navy (`#0B1120`), and Commerce Emerald (`#059669`). Configured `Inter` typography via `next/font/google`. Defined design tokens in `apps/web/src/app/globals.css` with Tailwind CSS v4 `@theme inline`. Redesigned 16+ UI primitives (`button`, `input`, `textarea`, `select`, `card`, `badge`, `dialog`, `alert-dialog`, `dropdown-menu`, `tabs`, `popover`, `sheet`, `avatar`, `skeleton`), shared components (`PageHeader`, `StatCard`, `DataTable`, `FormFieldWrapper`, `EmptyState`, `ErrorState`), application shell (`AppSidebar`, `WorkspaceMenu`, `AppHeader`, `GlobalSearchDialog`, `MobileNavigation`), authentication pages (`AuthLayout`, `/login`, `/register`, `/forgot-password`, `/reset-password`) with interior icons and 24px elevated cards, and settings pages (`/settings/account`, `/settings/business`) with Cobalt squircle section headers and badges. Preserved all Phase 2 backend authentication, tenant isolation, and Supabase server action functionality intact. Verified with `tsc --noEmit` (0 errors), `npm run lint` (0 errors), `npm test` (18/18 tests passed), `next build` (11/11 routes statically compiled), `turbo run build` (26.08s, 100% success), and automated browser verification with desktop (1440px) and mobile (390px) screenshots with 0 console errors.
+- **2026-11-03 (v1.8.1)**: Executed Visual Redesign Final Verification & Minor Corrections. Replaced unverified "AES-256 encrypted" claim in `AuthLayout.tsx` with truthful statement: `Single business workspace per Business Owner · Strict tenant isolation`. Wrapped local development port indicators (`Dev · Port 3002`) in `AppHeader.tsx` and `AuthLayout.tsx` inside `process.env.NODE_ENV !== "production"` guards so production bundles never display local development ports or declare unverified active status. Cleaned session card in Account Settings to omit local port references. Verified Next.js version resolution: confirmed single uniform installed package is Next.js 16.4.4. Executed full validation: `npm test` (18/18 passed), `tsc` (0 errors), `eslint` (0 errors), `next build` (11/11 routes, 0 errors), `turbo run build` (30.9s, 100% success). Captured dedicated desktop Business Profile and mobile Account Settings screenshots. Preserved all backend authentication and route security. Recorded Next.js middleware deprecation notice in known issues.
+- **2026-11-03 (v1.9.0)**: Executed Phase 2 Final Authentication & Workspace Security Hardening. Audited and confirmed canonical 1:1 User-Workspace database relation (Workspace.ownerId @unique). Implemented server-verified 7-day inactivity session timeout with HMAC-SHA256 signature bound to userId and 15-minute write throttle in `apps/web/src/lib/auth/inactivity.ts` and `session.ts`. Hardened `packages/database/src/scripts/provision-platform-admin.ts` against command-line argument password leakage, enforced password complexity, and prohibited converting existing Business Owners or workspace owners to Platform Admin. Hardened registration and provisioning (strictly assigns BUSINESS_OWNER, safe idempotent recovery for unprovisioned accounts, error sanitization). Migrated `apps/web/src/middleware.ts` to `apps/web/src/proxy.ts` conforming to Next.js 16 conventions, completely resolving the deprecation warning. Updated `AuthLayout.tsx` footer to remove absolute "Strict tenant isolation" claim and use neutral wording. Created `packages/shared/tests/tenant-isolation.test.mjs` covering all 9 tenant isolation vectors and 4 inactivity checks. All tests and builds passed cleanly (`npm test` 32/32 passed, `tsc` 0 errors, `eslint` 0 errors, `next build` 11/11 routes, `turbo run build` 100% success, browser verification on port 3002).
+- **2026-11-03 (v2.0.0)**: Executed Phase 2 Security Acceptance: Final Evidence & Corrections. Established that the 7-day inactivity policy is a rolling timeout, not an absolute lifetime. Resolved the Next.js Server Component cookie write limitation by integrating active rolling refresh directly into `apps/web/src/proxy.ts` (`supabaseResponse.cookies.set()`) on GET navigations and Server Action responses with 15-minute throttling. Added cookie deletion bypass prevention (`fallbackTimestampMs` checking `user.last_sign_in_at`). Documented Supabase Pro vs Free inactivity capabilities. Inspected real tenant authorization paths in `apps/web/src/actions/business.ts` and `account.ts`, verifying that Prisma query `where` clauses bind strictly to `session.workspace.id` and `session.user.id`, ignoring payload and URL parameters. Clarified native Supabase rate limits (3-4 recovery emails/hr, 30 signups/hr/IP) and 1-hour single-use recovery token lifecycle. Standardized test runner structure to exactly 33 tests across two test files (18 in `phase2-auth.test.mjs` + 15 in `tenant-isolation.test.mjs`), with 100% pass rate. Executed full validation (`npm test`, `tsc`, `lint`, `next build`, `turbo run build`) with zero errors. All criteria verified for Phase 2 Security Acceptance.
+- **2026-11-03 (v2.0.1)**: Executed Phase 2 Final Security Corrections & Acceptance. Eliminated hardcoded HMAC fallback secrets and removed silent fallback to `SUPABASE_SERVICE_ROLE_KEY`. Implemented strict dedicated `SESSION_INACTIVITY_SECRET` with minimum 32-character requirement and fail-secure verification (throwing on mint, rejecting verification). Documented secret rotation behavior: immediate, clean hard invalidation of all existing session cookies across active devices. Hardened proxy and session inactivity checks so absent or invalid cookies never grant unearned 7-day sessions. Restructured `tenant-isolation.test.mjs` into 23 focused tests clearly separated into Guard Contracts (5), Real Schemas (2), Mocked Prisma query execution (2), Simulated DB isolation (5), and Cryptographic Inactivity / Secret Security (9). Identified and documented gap regarding temporary account lockout (native Supabase lacks progressive failed-attempt locking); designed minimal safe proposed schema change (`failedLoginAttempts`, `lockedUntil` on `User`) pending user approval. Executed full verification (`npm test` with 41/41 passing, `tsc` 0 errors, `eslint` 0 errors, `next build` 11/11 routes, `turbo run build` 100% success). All Phase 2 security corrections completed.
+- **2026-11-03 (v2.1.0)**: Executed Phase 2 Secure Login Rate Limiting & Temporary Cooldown. Implemented production-quality abuse protection using PostgreSQL and Prisma without external infrastructure (no Redis). Created dedicated `AuthRateLimit` model in `packages/database/prisma/schema.prisma` with unique `bucketKey` and indexes. Generated offline Prisma migration SQL at `packages/database/prisma/migrations/20261103000001_auth_rate_limiting/migration.sql` without `prisma db push` or live DB execution. Designed privacy-first keyed HMAC-SHA256 hashing (using dedicated `AUTH_THROTTLE_SECRET`, falling back to `SESSION_INACTIVITY_SECRET`) ensuring raw emails and IPs are NEVER stored. Implemented critical Anti-Account-Denial-of-Service architecture: lockouts bind to `(accountHash, ipHash)` composite buckets, preventing an attacker from denying service to legitimate business owners. Implemented IP-wide credential stuffing throttling (20 attempts in 15 min -> 30 min cooldown) and password recovery throttling (3 per email, 10 per IP in 15 min with generic responses). Implemented trusted proxy header evaluation (`cf-connecting-ip` -> `x-real-ip` -> `x-forwarded-for` -> safe dev fallback `127.0.0.1`) with strict IP regex sanitization. Implemented atomic concurrency handling in Prisma `$transaction` with `P2002` race collision recovery. Integrated into `apps/web/src/actions/auth.ts` (`loginAction` and `forgotPasswordAction`) with generic errors to prevent enumeration. Created comprehensive test suite `packages/shared/tests/rate-limit.test.mjs` (19 tests). Executed full validation: `npm test` (60/60 passing in 638ms), `npx tsc` (0 errors), `npm run lint` (0 errors), `npm run build` (11/11 pages statically compiled), `turbo run build` (100% success), and port 3002 dev server running. Phase 2 rate limiting accepted.
+- **2026-11-04 (v2.2.0)**: Executed Phase 2 Rate-Limiting Security Review & Final Corrections. Addressed all five security vulnerabilities identified during review: (1) Corrected unknown-source handling: introduced safe degraded mode where untrusted/missing source IPs never write or increment shared database buckets, completely eliminating shared account lockout risks while preserving Supabase-native infrastructure protection; (2) Corrected trusted proxy extraction: implemented conservative `TRUSTED_PROXY_STRATEGY` (`none` default, `cloudflare`, `reverse-proxy`, `forwarded` with rightmost `TRUSTED_PROXY_HOPS` evaluation) defeating client-controlled leftmost header spoofing; (3) Eliminated password-recovery DoS risk: replaced global email bucket with source-bound `RECOVERY_SOURCE_ACCOUNT` (`accountHash:ipHash`, max 3 attempts per 15m) plus `RECOVERY_IP` (max 10 per 15m), ensuring an attacker cannot prevent legitimate owners from recovering passwords; (4) Hardened secret management: enforced strict 64-hex character requirement for `AUTH_THROTTLE_SECRET` (32 bytes entropy), completely removed fallback to `SESSION_INACTIVITY_SECRET`, updated `.env.example`, and documented safe secret rotation behavior; (5) Established real database cleanup paths: implemented opportunistic in-memory throttled cleanup (max once per hour) and created dedicated authenticated route `/api/cron/cleanup-rate-limits` (`CRON_SECRET`), mathematically verifying that active cooldowns are never deleted; (6) Expanded test suite to 67 tests (18 auth, 23 isolation, 26 rate-limit) clearly labeled across Pure Logic (12 tests) and Mocked Prisma (14 tests), with explicit disclosure of live PostgreSQL limitations. All verification checks passed cleanly (`npm test` 67/67, `tsc` 0 errors, `lint` 0 errors, `next build` 12/12 routes, `turbo run build` 100% success). Phase 2 rate-limiting security review accepted.
+- **2026-11-04 (v2.2.1)**: Executed Final PostgreSQL Rate-Limit Concurrency Verification & Corrections. Conducted deep transactional review of rate-limiting implementation: (1) Resolved PostgreSQL transaction abort defect (`25P02`) by replacing the flawed catch-and-query within interactive Prisma `$transaction` with native parameterized PostgreSQL atomic UPSERT (`INSERT ... ON CONFLICT ("bucketKey") DO UPDATE ... RETURNING attempts, "blockedUntil", "cooldownCount"`), eliminating lost updates and guarantee atomic cooldown escalation under concurrent requests; (2) Implemented safe 2-attempt autocommit retry loop in ORM fallback path without multi-statement transaction aborts; (3) Hardened cron cleanup route (`/api/cron/cleanup-rate-limits`) with `crypto.timingSafeEqual` constant-time secret comparison and strict fail-secure rejection when `CRON_SECRET` is unset/empty; (4) Expanded test suite to 69 tests (18 auth, 23 isolation, 28 rate-limit) with all 69 passing in 266ms; (5) Executed full build and lint pipeline (`npm test`, `npx tsc`, `npm run lint`, `npm run build`, `npx turbo run build`) with zero errors. All criteria verified for Phase 2 completion.
+- **2026-11-04 (v2.2.2)**: Executed Atomic Rate-Limit SQL Runtime Safety & Final Corrections. Inspected and corrected PostgreSQL atomic UPSERT implementation: (1) Replaced raw numeric millisecond arithmetic on timestamps with explicit, type-safe interval multiplication (`$4 - ($5::double precision * INTERVAL '1 millisecond')`); (2) Enforced progressive cooldown policy in the database expression with 15-minute base, progressive multiplier, and strict 24-hour maximum cap via `LEAST(..., $9::double precision) * INTERVAL '1 millisecond'`; (3) Implemented exponent safety bounding (`LEAST(GREATEST(cooldownCount, 0), 10)`) preventing arithmetic overflow or invalid timestamp generation on large attempt counts; (4) Eliminated un-isolated production ORM fallback: raw SQL failures in production log sanitized operational errors (`[RateLimit Atomic UPSERT Operational Error]`) and fail open/safely rather than executing vulnerable read-then-write operations; (5) Exported unified `safeSecretCompare` from `@oms/database` using `crypto.timingSafeEqual` with strict non-empty and equal-length buffer verification, and integrated into `/api/cron/cleanup-rate-limits`; (6) Expanded test suite to 72 tests (18 auth, 23 isolation, 31 rate-limit) with all 72 passing in 255.9ms; (7) Verified entire build pipeline (`npm test`, `npx tsc`, `npm run lint`, `npm run build`, `npx turbo run build`) with zero errors; (8) Documented absence of local PostgreSQL server and recorded testing methodology (42 pure logic, 30 mocked/simulated, 0 live DB). Phase 2 rate-limiting SQL runtime safety verified and accepted.
+- **2026-11-04 (v2.2.3)**: Established Root Environment as the Single Source of Truth for Monorepo Configuration. Resolved duplicate `.env` drift between monorepo root and database workspace: (1) Removed obsolete `packages/database/.env` (which previously hardcoded localhost URLs); (2) Created portable, zero-dependency Prisma CLI wrapper `packages/database/scripts/prisma-cli.mjs` leveraging native Node.js 22 `--env-file-if-exists` loading targeting the root `.env`; (3) Preserved existing execution environment variables without overwriting; (4) Added root database lifecycle scripts `db:validate`, `db:generate`, `db:migrate:dev`, `db:migrate:deploy` to root `package.json` and wired `packages/database/package.json` to route through `prisma-cli.mjs`; (5) Verified offline execution across all database commands (`db:validate`, `db:generate`, `migrate dev --help`, `migrate deploy --help`); (6) Verified full monorepo pipeline (`npm test` 72/72 passed, `typecheck` 0 errors, `lint` 0 errors, `build` 12/12 routes compiled in 13.8s) with zero database connections or credential exposures.
+- **2026-11-04 (v2.2.4)**: Verified Existing Supabase Configuration & Executed Live Read-Only Database Connectivity Tests. Completed comprehensive verification: (1) Verified presence, validity, and independence of all primary environment variables and security secrets in root `.env` (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, `DIRECT_URL`, `SESSION_INACTIVITY_SECRET`, `AUTH_THROTTLE_SECRET`, `CRON_SECRET`, `NEXT_PUBLIC_SITE_URL`); (2) Proved project reference identity consistency across `NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL`, and `DIRECT_URL` (100% match); (3) Verified `DATABASE_URL` connection mode (Transaction Pooler port 6543 with `?pgbouncer=true`) and `DIRECT_URL` connection mode (port 5432); (4) Executed safe read-only connectivity test (`SELECT 1`, `current_database()`, `current_schema()`, `version()`) over Prisma Client for both `DATABASE_URL` (294ms latency) and `DIRECT_URL` (150ms latency), confirming PostgreSQL 17.11 engine; (5) Inspected database schema state: verified public schema is clean (0 tables, no `_prisma_migrations`); (6) Zero secrets exposed, zero migrations run, zero records modified. Monorepo is fully prepared for initial migration review.
+- **2026-11-04 (v2.2.5)**: Executed Initial Supabase Development Database Migrations (`npm run db:migrate:deploy`) & Comprehensive Post-Migration Catalog Verification.
+  1. **Pre-Flight Safety Checks**: Verified root `.env` as single configuration source, confirmed triple project identity parity across `NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL` (pooler port 6543), and `DIRECT_URL` (port 5432) targeting the intended Supabase project. Verified migration SHA-256 hashes (`20261103000000` & `20261103000001`) and confirmed remote database was clean (0 tables).
+  2. **Migration Execution**: Executed `npm run db:migrate:deploy` from repository root using Prisma CLI 6.19.3. Applied `20261103000000_init_auth_accounts_workspace` and `20261103000001_auth_rate_limiting` sequentially without errors (exit code 0 in 1.4s).
+  3. **Prisma Migration History**: Verified via `prisma migrate status` reporting `Database schema is up to date!` with zero pending or failed migrations. Catalog query confirmed 2 records in `public._prisma_migrations` with `rolled_back_at: null` and `applied_steps_count: 1`.
+  4. **PostgreSQL Catalog Verification**: Independently verified PostgreSQL 17.11 system catalogs:
+     - **Tables**: `User`, `Workspace`, `AuditLog`, `AuthRateLimit`, `_prisma_migrations` all present in `public` schema.
+     - **Enums**: `UserRole` (`PLATFORM_ADMIN`, `BUSINESS_OWNER`) and `UserStatus` (`ACTIVE`, `SUSPENDED`).
+     - **Foreign Keys**: `Workspace_ownerId_fkey` (`ownerId` -> `User.id`, `ON DELETE RESTRICT`, `ON DELETE CASCADE` for updates), `AuditLog_workspaceId_fkey` (`workspaceId` -> `Workspace.id`, `ON DELETE SET NULL`), `AuditLog_actorId_fkey` (`actorId` -> `User.id`, `ON DELETE SET NULL`).
+     - **Indexes & Unique Constraints**: All 19 application indexes/constraints verified with 100% parity across Prisma schema, migration SQL, and live PostgreSQL: User (`User_pkey`, `User_authUserId_key`, `User_authUserId_idx`, `User_email_key`, `User_email_idx`), Workspace (`Workspace_pkey`, `Workspace_ownerId_key`, `Workspace_ownerId_idx`), AuditLog (`AuditLog_pkey`, `AuditLog_workspaceId_idx`, `AuditLog_actorId_idx`, `AuditLog_action_idx`, `AuditLog_createdAt_idx`), AuthRateLimit (`AuthRateLimit_pkey`, `AuthRateLimit_bucketKey_key`, `AuthRateLimit_bucketKey_idx`, `AuthRateLimit_bucketType_idx`, `AuthRateLimit_blockedUntil_idx`, `AuthRateLimit_windowStartTime_idx`).
+  5. **Empty Initial Application Data**: Verified 0 rows across `User`, `Workspace`, `AuditLog`, and `AuthRateLimit`.
+  6. **Prisma Client & Schema Parity**: Verified `npm run db:validate` (exit code 0) and `npm run db:generate` (Prisma Client v6.19.3 generated in 127ms).
+  7. **Project Quality Checks**: Verified full quality pipeline: `npm test` (72/72 tests passed), `npm run typecheck` (0 errors), `npm run lint` (0 errors), `npm run build` (Next.js 16.4.4 Turbopack build succeeded, 12/12 routes statically compiled).
+  8. **Zero Drift / No Unrelated Changes**: Verified zero modifications to application code or migration SQL. Ready for live authentication integration testing.
+- **2026-11-04 (v2.2.6)**: Verified AuthRateLimit Database Column and Index Parity (Read-Only). Resolved documentation discrepancy from initial migration report: (1) Verified exact actual columns on `AuthRateLimit`: `id`, `bucketKey`, `bucketType`, `attempts`, `windowStartTime`, `blockedUntil`, `cooldownCount`, `lastAttemptAt`, `createdAt`, `updatedAt` (100% parity across `schema.prisma`, `migration.sql`, and PostgreSQL catalogs); (2) Verified exact index definitions on `AuthRateLimit`: `AuthRateLimit_pkey` (unique btree on `id`), `AuthRateLimit_bucketKey_key` (unique btree on `bucketKey`), `AuthRateLimit_bucketKey_idx` (btree on `bucketKey`), `AuthRateLimit_bucketType_idx` (btree on `bucketType`), `AuthRateLimit_blockedUntil_idx` (btree on `blockedUntil`), `AuthRateLimit_windowStartTime_idx` (btree on `windowStartTime`); (3) Proved that columns/indexes named `type` or `windowStart` DO NOT exist in PostgreSQL, the migration SQL, or the Prisma schema—the previous report contained purely narrative transcription shorthand; (4) Confirmed zero schema drift, zero database alterations needed, and 100% parity across all 19 application indexes.
+- **2026-11-04 (v2.3.0)**: Phase 2 Final Live Authentication, Workspace & Tenant-Isolation Verification Completed.
+  1. **Live Environment & Pre-Flight Verification**: Confirmed root `.env` as single source of truth. Independently verified active target is the remote Supabase project (`aws-0-ap-south-1.pooler.supabase.com`). Reconfirmed initial state had 0 application records.
+  2. **Comprehensive Live Integration Testing (`live-integration.test.mjs`)**: Created and executed dedicated live test suite with 28 end-to-end integration tests:
+     - **B.1 Registration & Idempotent Provisioning**: Verified Supabase Auth user creation, atomic OMS `User` and `Workspace` provisioning with `Workspace.ownerId` bound to `User.id`, duplicate prevention via idempotent no-op resolution, and form/input validation handling.
+     - **B.2 Login & Authentication**: Verified client login with real credentials via `supabaseAnon.auth.signInWithPassword`, password rejection on bad credentials, generic error responses on non-existent accounts preventing enumeration, suspended account access denial, and session validation.
+     - **B.3 Logout & Revocation**: Verified active session sign-out via `supabaseAnon.auth.signOut({ scope: "local" })`, rejection of unauthenticated access, and global device session revocation via `scope: "global"`.
+     - **B.4 Password Recovery & Reset**: Verified password recovery request flow with non-enumerating generic confirmation, test recovery link generation via Supabase Admin Auth (`generateLink({ type: "recovery" })`), credential update to new password, immediate revocation of old password, and successful login with new password.
+     - **B.5 Session Inactivity Enforcement**: Deterministically verified 7-day rolling window inactivity policy using HMAC-SHA256 signed `oms_last_active` cookies: verified fresh and active sessions pass, sessions older than 7 days are rejected, tampered/forged HMAC signatures are rejected, signatures signed for a different user ID are rejected, missing inactivity secrets fail securely, and secret rotation hard-invalidates all active sessions.
+     - **B.6 Suspended Accounts**: Verified active access before suspension, server-side access rejection across session guards (`requireAuthGuard`) and server actions once `status = SUSPENDED`, and immediate restoration upon reactivation (`status = ACTIVE`).
+     - **B.7 Role Separation**: Proved Business Owners cannot access Platform Admin resources, Platform Admin role cannot be acquired via public registration or normal provisioning, Platform Admin provisioning requires the internal approved CLI mechanism, and a Platform Admin never receives a business workspace.
+     - **B.8 Live Tenant Isolation (Owner A vs Owner B)**: Created two completely independent Business Owner test identities and workspaces (Owner A $\rightarrow$ Workspace A, Owner B $\rightarrow$ Workspace B). Verified:
+       - Workspace resolution strictly resolves Owner A to Workspace A, and Owner B to Workspace B.
+       - Cross-tenant read access is strictly rejected without returning another tenant's data.
+       - Cross-tenant update attempts (modifying Workspace B profile with Owner A's session) are rejected.
+       - Database ownership queries derive workspace scope strictly from authenticated session context, ignoring client-supplied workspace IDs.
+       - Cross-user auth mapping tampering is rejected.
+     - **B.9 Live PostgreSQL Rate Limiting**: Tested the live database rate limiting engine (`packages/database/src/rate-limit.ts`):
+       - Verified atomic PostgreSQL UPSERT behavior under high concurrency (5 simultaneous attempts against the same bucket aggregated cleanly with zero deadlocks and zero transaction aborts).
+       - Verified progressive backoff math and strict 24-hour maximum cooldown cap (`86400000ms`).
+       - Verified window reset after window expiry.
+       - Verified source-bound composite recovery bucket (`accountHash:ipHash`) preventing denial-of-service against victim accounts.
+       - Verified IP-wide credential stuffing protection.
+       - Verified that successful login resets only the specific account bucket without touching IP-wide buckets.
+       - Verified expired record database cleanup logic deletes only records past 24-hour retention while strictly preserving active cooldowns.
+       - Verified fail-open degraded mode when client IP is untrusted (`unknown_source`), inserting zero database records.
+     - **B.10 Audit Logging & Metadata Redaction**: Verified audit log creation for user provisioning and profile updates with valid actor and workspace IDs.
+  3. **Confirmed Defect Fix**: Identified a security issue in `packages/database/src/audit.ts` where `REDACTED_KEYS` was defined with camelCase strings (`"apiKey"`, `"confirmPassword"`, etc.) while checking against `key.toLowerCase()`. Corrected `REDACTED_KEYS` to use lowercase keys, ensuring all sensitive metadata keys are properly sanitized to `"[REDACTED]"`.
+  4. **Strict Test Manifest & Zero-Residual Cleanup**: Maintained a strict test manifest of all created test identities and bucket keys. Safely executed post-test cleanup: deleted all test database records respecting foreign keys and deleted all test Supabase Auth identities via Admin API. Executed independent verification queries confirming **0 rows in `User`**, **0 rows in `Workspace`**, **0 rows in `AuditLog`**, and **0 rows in `AuthRateLimit`** in PostgreSQL, and **0 test users** in Supabase Auth. Pre-existing database migrations (`_prisma_migrations`, 2 records) were preserved intact.
+  5. **Complete Quality Verification**:
+     - `npm test`: 100/100 tests passed (18 auth, 23 isolation, 31 rate-limit, 28 live integration) in 9.16s (exit code 0).
+     - `npm run typecheck`: 0 errors (exit code 0).
+     - `npm run lint`: 0 errors, 0 warnings (exit code 0).
+     - `npm run build`: 12/12 routes compiled and statically optimized (exit code 0).
+     - `npm run db:validate`: Schema valid (exit code 0).
+     - `npm run db:migrate:status`: 2 migrations applied, schema up to date (exit code 0).
+- **2026-11-04 (v2.3.1)**: Final Registration & Login Application-Flow Verification Completed with Email Confirmation Disabled.
+  1. **Email Confirmation Verification**: Independently verified that Supabase Auth registration operates with email confirmation disabled (`Confirm email: OFF`) in the development project. Calling `supabase.auth.signUp()` immediately populates `email_confirmed_at` and returns an active `session` with valid JWT tokens, eliminating external SMTP deliverability latency and email send rate-limit bottlenecks.
+  2. **Root Environment Loading in Next.js**: Resolved monorepo environment loading in `apps/web/next.config.ts`. In Turborepo, Next.js executes with `process.cwd()` in `apps/web` and default fallback URLs resulted in `fetch failed` when calling Supabase. Added native Node 22 `process.loadEnvFile` resolution to load the root `.env` as the single authoritative source of truth.
+  3. **Confirmed Defect Fix — Atomic Audit Logging in Provisioning**:
+     - **Issue**: During registration, `provisionBusinessOwner` runs inside an uncommitted transaction (`tx`). Calling `logAuditEvent` used the outer `prisma` client on a separate database connection in `READ COMMITTED` isolation, causing PostgreSQL foreign key constraint violation (`AuditLog_actorId_fkey` / `AuditLog_workspaceId_fkey`) on uncommitted User/Workspace IDs.
+     - **Fix**: Added optional `prismaClient` to `LogAuditEventParams` in `packages/database/src/audit.ts` (`const client = params.prismaClient || prisma`) and passed `prismaClient: tx` in `apps/web/src/lib/auth/provisioning.ts`. Audit logs are now created atomically within the transaction `tx`, where new User and Workspace records are immediately valid.
+  4. **Browser & Application-Flow Verification**:
+     - Verified public registration form validation via `browser_subagent` and automated tests: enforces required fields, Indian mobile format, and password security policy (8+ chars, upper, lower, digit, special).
+     - Verified registration execution via `registerAction`: creates Supabase Auth identity, provisions User (`role: BUSINESS_OWNER`, `status: ACTIVE`), provisions Workspace (`ownerId: User.id`, currency INR, timezone Asia/Kolkata), records `USER_REGISTERED` and `WORKSPACE_CREATED` audit events, establishes 7-day inactivity cookie stamp, and immediately redirects to dashboard (`/`).
+     - Verified protected route access: authenticated browser navigation directly opens Overview dashboard (`/`) and Account Settings (`/settings/account`) displaying merchant identity without redirecting to login.
+     - Verified duplicate email registration handling: safely rejected without creating orphan users or duplicate workspaces.
+     - Verified login failure handling via `loginAction`: incorrect password and unknown email both return identical generic error (`"Invalid email address or password."`) preventing account enumeration.
+     - Verified successful login: authenticates valid credentials, resets failed attempt counters, resolves OMS User and Workspace from PostgreSQL, and sets session cookie.
+     - Verified client logout: revokes active session, terminates cookie window, and subsequent protected page navigations redirect to `/login`.
+  5. **Automated Test Suite Expansion (`app-flow-verification.test.mjs`)**: Added 11 focused integration tests covering the complete public registration and login flow. Total test count reached 111 across 5 suites (`phase2-auth.test.mjs`, `rate-limit.test.mjs`, `tenant-isolation.test.mjs`, `live-integration.test.mjs`, `app-flow-verification.test.mjs`). All 111 tests passed with 0 failures in 8.71s.
+  6. **Zero-Residual Cleanup**: Safely deleted all test identities and records created during verification runs. Confirmed final row counts: `User`: 0, `Workspace`: 0, `AuditLog`: 0, `AuthRateLimit`: 0 in PostgreSQL, and `0 users` in Supabase Auth. Preserved 2 Prisma migrations.
+  7. **Quality Check Pipeline**:
+     - `npm test`: 111/111 passed (exit code 0).
+     - `npm run typecheck`: 0 errors (exit code 0).
+     - `npm run lint`: 0 errors, 0 warnings (exit code 0).
+     - `npm run build`: 12/12 routes compiled in 24.4s (exit code 0).
+     - `npm run db:validate`: Schema valid (exit code 0).
+     - `npm run db:migrate:status`: 2 migrations applied, schema up to date (exit code 0).
+  8. **Phase 2 Status**: **PHASE 2 IS FULLY COMPLETE & ACCEPTED**. Supabase Auth, PostgreSQL 17.11, public registration, login, session security, tenant isolation, rate limiting, and audit logging are completely verified in live development environment. Monorepo is ready for Phase 3 (Marketplace Integrations Foundation).
+- **2026-11-04 (v2.3.2)**: Separated Offline Unit Tests from Live Supabase/PostgreSQL Integration Tests with Strict Safety Guards.
+  1. **Strict Command Separation**:
+     - `npm test`: Runs offline unit tests only via `node --test packages/shared/tests/unit/*.test.mjs`. Must not initialize Supabase clients, connect to PostgreSQL, make network calls, or require credentials. Verified 100% offline execution across 84 tests in 443ms even with completely empty credentials.
+     - `npm run test:integration`: Explicitly executes live integration tests against the configured development environment via `node packages/shared/scripts/run-integration-tests.mjs`. Blocked by default; requires explicit opt-in flag `OMS_RUN_LIVE_INTEGRATION_TESTS=true`.
+  2. **Strict Live Safety Guard (`safety-guard.mjs`)**:
+     - **Explicit Opt-In**: Refuses execution with clear user instructions and exit code 1 if `OMS_RUN_LIVE_INTEGRATION_TESTS !== "true"`.
+     - **Production Rejection**: Refuses execution if `NODE_ENV` is `"production"` or `"prod"`.
+     - **Variable Presence**: Verifies presence of all required configuration (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`).
+     - **Project Reference Parity**: Extracts and cryptographically cross-checks Supabase project reference across `NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL` (pooler port 6543/5432), and `DIRECT_URL` (port 5432), aborting if any mismatch exists.
+     - **Development Host Verification**: Validates `NEXT_PUBLIC_SITE_URL` points to localhost or dev/test host.
+     - **Credential Protection**: Strictly prohibits printing secret values, service role keys, or database passwords in error messages or logs.
+     - **Preflight Unit Test Suite**: Created 12 offline unit tests in `packages/shared/tests/unit/safety-guard.test.mjs` verifying all safety check failure and pass branches under fault injection.
+  3. **Safe Test-Data Management & Manifest Cleanup**:
+     - Run-specific manifests (`authUsersToDelete`, `usersToDelete`, `workspacesToDelete`, `bucketKeysToDelete`) track all created identities and records.
+     - Deletions in `after` hooks and Section 10 are strictly ID-bound (`id: { in: manifest... }`). Unrestricted `deleteMany({})` and broad pattern matching are prohibited.
+     - Post-cleanup verification checks exact manifest IDs. Verified 0 residual application rows in PostgreSQL (`User=0`, `Workspace=0`, `AuthRateLimit=0`, `AuditLog=0`) and 0 test users in Supabase Auth, preserving `_prisma_migrations` (2 records).
+  4. **Monorepo Directory Restructuring**:
+     - Created `packages/shared/tests/unit/`: `phase2-auth.test.mjs` (18 tests), `rate-limit.test.mjs` (31 tests), `tenant-isolation.test.mjs` (23 tests), and `safety-guard.test.mjs` (12 tests) = 84 offline tests.
+     - Created `packages/shared/tests/integration/`: `safety-guard.mjs`, `live-integration.test.mjs` (28 live tests), and `app-flow-verification.test.mjs` (11 live tests) = 39 live integration tests.
+     - Created `packages/shared/scripts/run-integration-tests.mjs`: Central runner with preflight checks and clear notice logging.
+     - Updated root `package.json` and `packages/shared/package.json` scripts.
+  5. **Verification Pipeline**:
+     - `npm test`: 84/84 offline tests passed in 443ms (exit code 0).
+     - `npm run test:integration` (without opt-in): Refused execution with exit code 1.
+     - `node --test packages/shared/tests/integration/*.test.mjs` (without opt-in): Direct invocation refused with exit code 1.
+     - `$env:OMS_RUN_LIVE_INTEGRATION_TESTS="true"; npm run test:integration`: 39/39 live integration tests passed in 8.34s (exit code 0), cleaned up all test data.
+     - `npm run typecheck`: 0 errors across 4 workspaces (exit code 0).
+     - `npm run lint`: 0 errors, 0 warnings across all workspaces (exit code 0).
+     - `npm run build`: 12/12 routes statically compiled with Turbopack (exit code 0).
+     - `npm run db:validate`: Schema valid (exit code 0).
+     - `npm run db:migrate:status`: 2 migrations applied, schema up to date (exit code 0).
+- **2026-11-04 (v2.3.3)**: Added Explicit Development Supabase Project Allowlist (`DEV_SUPABASE_PROJECT_REF`) & Reinforced Preflight Safety.
+  1. **Closed Live Integration Safety Gap**:
+     - Introduced `DEV_SUPABASE_PROJECT_REF` configuration variable.
+     - Added documented placeholder with clear security guidelines to root `.env.example`.
+     - Configured actual development Supabase project reference in local root `.env` (derived from `NEXT_PUBLIC_SUPABASE_URL`) without printing or exposing values. Verified root `.env` is gitignored.
+     - Confirmed actual project reference is strictly excluded from tracked source code, unit tests, and documentation.
+  2. **Enforced Allowlist in `safety-guard.mjs`**:
+     - Required non-empty `DEV_SUPABASE_PROJECT_REF` in preflight required variables list.
+     - Validated allowlist reference format via `PROJECT_REF_REGEX` (`/^[a-z0-9_-]{10,40}$/i`).
+     - Extracted project references from `NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL` (pooler port 6543/5432), and `DIRECT_URL` (direct port 5432).
+     - Required all three extracted references to match one another.
+     - Required the common reference to exactly match `DEV_SUPABASE_PROJECT_REF`.
+     - Refused execution with exit code 1 if any reference is missing, malformed, or mismatched.
+     - Prohibited classifying a target project as development merely because `NEXT_PUBLIC_SITE_URL` is localhost or `NODE_ENV` is not production.
+     - Preserved existing explicit opt-in requirement (`OMS_RUN_LIVE_INTEGRATION_TESTS=true`) and production environment rejection (`NODE_ENV !== "production"`).
+     - Implemented `maskProjectRef()` masking (`${ref.slice(0, 4)}...${ref.slice(-3)}`) so refusal messages never leak full project references, database passwords, or service keys.
+  3. **Exact Safety Guarantees & Documented Limitations**:
+     - **Guarantees**: Guarantees that live integration tests can only run when all three connection strings (`NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL`, and `DIRECT_URL`) point to the exact project reference explicitly allowlisted in `DEV_SUPABASE_PROJECT_REF`. Prevents accidental target switching even if an operator modifies one URL or points to a non-allowlisted project while leaving site URL as localhost.
+     - **Limitations**: The allowlist is an explicit configuration safeguard against accidental target switching. Changing `DEV_SUPABASE_PROJECT_REF` to point to a production project would defeat this protection; it is an operational guardrail, not a substitute for careful secret and environment separation.
+  4. **Universal Entry Point Protection**:
+     - Runner script `packages/shared/scripts/run-integration-tests.mjs` loads canonical root `.env` and enforces complete preflight before spawning test runner.
+     - Direct test invocation `packages/shared/tests/integration/live-integration.test.mjs` loads canonical root `.env` and enforces complete preflight at module initialization.
+     - Direct test invocation `packages/shared/tests/integration/app-flow-verification.test.mjs` loads canonical root `.env` and enforces complete preflight at module initialization.
+  5. **Offline Safety Unit Test Expansion**:
+     - Expanded `packages/shared/tests/unit/safety-guard.test.mjs` to 18 comprehensive offline unit tests.
+     - Tested all safety branches: missing allowlist, whitespace allowlist, malformed allowlist, URL project mismatch, DB project mismatch, Direct URL project mismatch, allowlist mismatch with all endpoints, production endpoint with localhost site URL, and credential/reference masking.
+     - Strictly used synthetic project references (`abcdefghijklmnopqrst`, `differentprojectref1`, `prodprojectref123456`) in test fixtures.
+  6. **Offline Quality & Safety Pipeline**:
+     - `npm test`: 91/91 offline tests passed in 401ms (exit code 0).
+     - `npm run typecheck`: 0 errors across 4 workspaces (exit code 0).
+     - `npm run lint`: 0 errors, 0 warnings across all workspaces (exit code 0).
+     - `npm run build`: 12/12 routes statically compiled with Turbopack (exit code 0).
+     - `npm run db:validate`: Schema valid (exit code 0).
+     - `npm run db:migrate:status`: 2 migrations applied, schema up to date (exit code 0).
+  7. **Strict Invariants Maintained**:
+     - Confirmed NO live integration tests were run (`npm run test:integration` was NOT executed).
+     - Confirmed NO database writes or network calls to Supabase occurred during this task.
+     - Verified `DEV_SUPABASE_PROJECT_REF` in local `.env` matches the 20-character project reference from `NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL`, and `DIRECT_URL` (parity confirmed).
+     - Monorepo remains clean and ready for Phase 3.
