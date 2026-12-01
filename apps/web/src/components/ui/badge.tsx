@@ -1,27 +1,26 @@
 import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
 import { cva, type VariantProps } from "class-variance-authority"
-import { cn } from "cn"
+import { cn } from "@/lib/utils"
 
 const badgeVariants = cva(
-  "group/badge inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-md border border-transparent px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&>svg]:pointer-events-none [&>svg]:size-3!",
+  "group/badge inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-4xl border border-transparent px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&>svg]:pointer-events-none [&>svg]:size-3!",
   {
     variants: {
       variant: {
-        default:
-          "bg-primary text-primary-foreground font-semibold shadow-2xs [a]:hover:bg-primary/90",
-        primary:
-          "border-blue-200 bg-blue-50 text-blue-700 font-semibold dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300",
+        default: "bg-primary text-primary-foreground [a]:hover:bg-primary/80",
         secondary:
-          "border-slate-200/80 bg-slate-100 text-slate-700 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300",
-        success:
-          "border-emerald-200 bg-emerald-50 text-emerald-700 font-medium dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300",
-        warning:
-          "border-amber-200 bg-amber-50 text-amber-700 font-medium dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300",
-        info:
-          "border-sky-200 bg-sky-50 text-sky-700 font-medium dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-300",
+          "bg-secondary text-secondary-foreground [a]:hover:bg-secondary/80",
         destructive:
-          "border-rose-200 bg-rose-50 text-rose-700 font-medium dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300",
+          "bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-400 dark:border-rose-900/60",
+        primary:
+          "bg-indigo-50 text-indigo-700 border border-indigo-200/80",
+        success:
+          "bg-emerald-50 text-emerald-700 border border-emerald-200",
+        warning:
+          "bg-amber-50 text-amber-700 border border-amber-200",
+        info:
+          "bg-blue-50 text-blue-700 border border-blue-200",
         outline:
           "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
         ghost:

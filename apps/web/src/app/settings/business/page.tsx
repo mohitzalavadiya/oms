@@ -71,32 +71,32 @@ export default function BusinessProfilePage() {
       <ContentContainer className="space-y-6">
         <PageHeader
           title="Business Profile"
-          description="Manage your business legal identity, tax information, contact details and regional preferences"
+          description="Manage your business legal identity, tax information, contact details and regional preferences."
           badge={
-            <Badge variant="outline" className="text-xs border-primary/30 text-primary gap-1">
+            <Badge variant="outline" className="text-xs font-mono text-primary gap-1">
               <ShieldCheck className="size-3 text-emerald-600 inline" />
               Active Workspace
             </Badge>
           }
         />
 
-        <form onSubmit={formik.handleSubmit} className="space-y-6" noValidate>
+        <form onSubmit={formik.handleSubmit} className="max-w-4xl space-y-6" noValidate>
           {successMessage && (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-50 p-3 text-xs text-emerald-800">
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-50/50 p-3 text-xs text-emerald-800 dark:bg-emerald-950/20 dark:text-emerald-300">
               {successMessage}
             </div>
           )}
 
           {/* Section 1: Business Identity */}
-          <Card className="rounded-2xl border-border/80 shadow-2xs bg-white">
-            <CardHeader className="pb-4">
+          <Card>
+            <CardHeader>
               <div className="flex items-center gap-3">
-                <div className="size-8 rounded-xl bg-blue-50 border border-blue-100/80 text-primary flex items-center justify-center shrink-0">
-                  <Building2 className="size-4" />
+                <div className="h-8 w-8 rounded-md bg-primary/10 flex items-center justify-center text-primary shrink-0">
+                  <Building2 className="h-4 w-4" />
                 </div>
                 <div>
-                  <CardTitle className="text-sm font-semibold">Business Identity</CardTitle>
-                  <CardDescription className="text-xs">
+                  <CardTitle>Business Identity</CardTitle>
+                  <CardDescription>
                     Display name and legal business identification used across invoice generation and shipping manifests.
                   </CardDescription>
                 </div>
@@ -117,7 +117,6 @@ export default function BusinessProfilePage() {
                     value={formik.values.name}
                     onChange={formik.handleChange}
                     onBlur={formik.handleBlur}
-                    className="h-9 text-xs"
                   />
                 </FormFieldWrapper>
 
@@ -133,7 +132,6 @@ export default function BusinessProfilePage() {
                     value={formik.values.legalName}
                     onChange={formik.handleChange}
                     onBlur={formik.handleBlur}
-                    className="h-9 text-xs"
                   />
                 </FormFieldWrapper>
               </div>
@@ -151,7 +149,6 @@ export default function BusinessProfilePage() {
                     value={formik.values.email}
                     onChange={formik.handleChange}
                     onBlur={formik.handleBlur}
-                    className="h-9 text-xs"
                   />
                 </FormFieldWrapper>
 
@@ -166,7 +163,6 @@ export default function BusinessProfilePage() {
                     value={formik.values.phone}
                     onChange={formik.handleChange}
                     onBlur={formik.handleBlur}
-                    className="h-9 text-xs"
                   />
                 </FormFieldWrapper>
               </div>
@@ -174,15 +170,15 @@ export default function BusinessProfilePage() {
           </Card>
 
           {/* Section 2: Tax & Legal (GSTIN) */}
-          <Card className="rounded-2xl border-border/80 shadow-2xs bg-white">
-            <CardHeader className="pb-4">
+          <Card>
+            <CardHeader>
               <div className="flex items-center gap-3">
-                <div className="size-8 rounded-xl bg-blue-50 border border-blue-100/80 text-primary flex items-center justify-center shrink-0">
-                  <Receipt className="size-4" />
+                <div className="h-8 w-8 rounded-md bg-primary/10 flex items-center justify-center text-primary shrink-0">
+                  <Receipt className="h-4 w-4" />
                 </div>
                 <div>
-                  <CardTitle className="text-sm font-semibold">Taxation & Compliance (India)</CardTitle>
-                  <CardDescription className="text-xs">
+                  <CardTitle>Taxation & Compliance (India)</CardTitle>
+                  <CardDescription>
                     Goods and Services Tax (GSTIN) configuration for marketplace reconciliation and HSN reporting.
                   </CardDescription>
                 </div>
@@ -202,14 +198,14 @@ export default function BusinessProfilePage() {
                     value={formik.values.gstin}
                     onChange={formik.handleChange}
                     onBlur={formik.handleBlur}
-                    className="h-9 text-xs uppercase font-mono"
+                    className="uppercase font-mono"
                   />
                 </FormFieldWrapper>
 
-                <div className="rounded-xl border border-border/80 bg-slate-50/70 p-3 flex flex-col justify-center text-xs">
-                  <span className="font-semibold text-slate-800">Single Workspace Scope</span>
-                  <span className="text-[11px] text-muted-foreground mt-0.5">
-                    GSTIN applies to all connected marketplace seller accounts in this workspace. Multi-GSTIN or multi-warehouse dispatch centers are scheduled for future phases.
+                <div className="rounded-md border border-border bg-muted/30 p-3 flex flex-col justify-center text-xs">
+                  <span className="font-medium text-foreground">Single Workspace Scope</span>
+                  <span className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
+                    GSTIN applies to all connected marketplace seller accounts in this workspace. Multi-GSTIN dispatch centers are scheduled for future phases.
                   </span>
                 </div>
               </div>
@@ -217,15 +213,15 @@ export default function BusinessProfilePage() {
           </Card>
 
           {/* Section 3: Registered Address */}
-          <Card className="rounded-2xl border-border/80 shadow-2xs bg-white">
-            <CardHeader className="pb-4">
+          <Card>
+            <CardHeader>
               <div className="flex items-center gap-3">
-                <div className="size-8 rounded-xl bg-blue-50 border border-blue-100/80 text-primary flex items-center justify-center shrink-0">
-                  <MapPin className="size-4" />
+                <div className="h-8 w-8 rounded-md bg-primary/10 flex items-center justify-center text-primary shrink-0">
+                  <MapPin className="h-4 w-4" />
                 </div>
                 <div>
-                  <CardTitle className="text-sm font-semibold">Registered Address & Location</CardTitle>
-                  <CardDescription className="text-xs">
+                  <CardTitle>Registered Address & Location</CardTitle>
+                  <CardDescription>
                     Physical dispatch and registered address for shipping label manifests.
                   </CardDescription>
                 </div>
@@ -243,7 +239,6 @@ export default function BusinessProfilePage() {
                   value={formik.values.address}
                   onChange={formik.handleChange}
                   onBlur={formik.handleBlur}
-                  className="h-9 text-xs"
                 />
               </FormFieldWrapper>
 
@@ -259,7 +254,6 @@ export default function BusinessProfilePage() {
                     value={formik.values.city}
                     onChange={formik.handleChange}
                     onBlur={formik.handleBlur}
-                    className="h-9 text-xs"
                   />
                 </FormFieldWrapper>
 
@@ -272,12 +266,12 @@ export default function BusinessProfilePage() {
                     value={formik.values.state}
                     onValueChange={(val) => formik.setFieldValue("state", val)}
                   >
-                    <SelectTrigger id="state" className="h-9 text-xs">
+                    <SelectTrigger id="state">
                       <SelectValue placeholder="Select state" />
                     </SelectTrigger>
                     <SelectContent className="max-h-56">
                       {INDIAN_STATES.map((st) => (
-                        <SelectItem key={st} value={st} className="text-xs">
+                        <SelectItem key={st} value={st}>
                           {st}
                         </SelectItem>
                       ))}
@@ -296,7 +290,7 @@ export default function BusinessProfilePage() {
                     value={formik.values.pincode}
                     onChange={formik.handleChange}
                     onBlur={formik.handleBlur}
-                    className="h-9 text-xs font-mono"
+                    className="font-mono"
                   />
                 </FormFieldWrapper>
               </div>
@@ -304,15 +298,15 @@ export default function BusinessProfilePage() {
           </Card>
 
           {/* Section 4: Regional & Localization Preferences */}
-          <Card className="rounded-2xl border-border/80 shadow-2xs bg-white">
-            <CardHeader className="pb-4">
+          <Card>
+            <CardHeader>
               <div className="flex items-center gap-3">
-                <div className="size-8 rounded-xl bg-blue-50 border border-blue-100/80 text-primary flex items-center justify-center shrink-0">
-                  <Globe className="size-4" />
+                <div className="h-8 w-8 rounded-md bg-primary/10 flex items-center justify-center text-primary shrink-0">
+                  <Globe className="h-4 w-4" />
                 </div>
                 <div>
-                  <CardTitle className="text-sm font-semibold">Regional & Operational Defaults</CardTitle>
-                  <CardDescription className="text-xs">
+                  <CardTitle>Regional & Operational Defaults</CardTitle>
+                  <CardDescription>
                     Standard localization parameters for currency, date formats, and order timestamps.
                   </CardDescription>
                 </div>
@@ -329,7 +323,7 @@ export default function BusinessProfilePage() {
                     id="currency"
                     value="INR (Indian Rupee · ₹)"
                     disabled
-                    className="h-9 text-xs bg-slate-50/80 text-slate-500 cursor-not-allowed border-dashed"
+                    className="bg-muted/30 cursor-not-allowed border-dashed"
                   />
                 </FormFieldWrapper>
 
@@ -342,7 +336,7 @@ export default function BusinessProfilePage() {
                     id="timezone"
                     value="Asia/Kolkata (IST · UTC+05:30)"
                     disabled
-                    className="h-9 text-xs bg-slate-50/80 text-slate-500 cursor-not-allowed border-dashed"
+                    className="bg-muted/30 cursor-not-allowed border-dashed"
                   />
                 </FormFieldWrapper>
 
@@ -355,7 +349,7 @@ export default function BusinessProfilePage() {
                     id="dateFormat"
                     value="DD/MM/YYYY"
                     disabled
-                    className="h-9 text-xs bg-slate-50/80 text-slate-500 cursor-not-allowed border-dashed"
+                    className="bg-muted/30 cursor-not-allowed border-dashed"
                   />
                 </FormFieldWrapper>
               </div>
@@ -363,10 +357,10 @@ export default function BusinessProfilePage() {
           </Card>
 
           {/* Action Footer */}
-          <div className="flex items-center justify-end gap-3 pt-2">
+          <div className="flex items-center justify-end gap-2 pt-2">
             <Button
               type="submit"
-              className="cursor-pointer font-semibold bg-primary hover:bg-[#1E40AF] text-white shadow-xs rounded-xl h-9 px-5 text-xs"
+              size="sm"
               disabled={formik.isSubmitting}
             >
               {formik.isSubmitting ? (

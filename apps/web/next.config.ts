@@ -21,8 +21,6 @@ if (!process.env.NEXT_PUBLIC_SUPABASE_URL && typeof process.loadEnvFile === "fun
 const nextConfig: NextConfig = {
   /* config options here */
   agentRules: false,
-  cacheComponents: true,
-  partialPrefetching: true,
   turbopack: {
     rules: {
       "*.css": {

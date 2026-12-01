@@ -1,8 +1,8 @@
 # PROJECT MASTER CONTEXT — ORDER MANAGEMENT SYSTEM (OMS)
 
 > **Document Status**: Active Master Context Document  
-> **Version**: 2.3.3 (Explicit Development Supabase Project Allowlist & Preflight Protection)  
-> **Last Updated**: 2026-11-04  
+> **Version**: 2.7.1 (Phase 3.2 Planning Document Final Corrections)
+> **Last Updated**: 2026-12-01
 
 > **Maintained By**: Senior Next.js Engineer & UI/UX Technical Lead  
 > **Rule**: This is the single authoritative project context document. Do not create competing master documents or duplicate summaries. Update this document incrementally after each phase.
@@ -19,10 +19,13 @@
   2. **Regional Expansion**: Across the state of Gujarat.
   3. **National & Global Horizon**: Pan-India and international expansion engineered from day one without requiring fundamental architectural or database redesign.
 - **Target Marketplace Integrations**:
-  1. Amazon (SP-API)
-  2. Flipkart (Seller API)
-  3. Meesho (Supplier API)
-  4. Myntra (Partner API)
+  - **Initial Approved Launch Scope**:
+    1. Amazon India (SP-API) — *Restricted Role / DPP approval work proceeds in parallel.*
+    2. Flipkart (Seller API v3.0) — *First live integration.*
+    3. Meesho — *Manual CSV/XLSX import/export for orders and settlements until official third-party API access is verified.*
+  - **Future Scope Expansion (Explicitly Excluded from Initial Launch)**:
+    4. Myntra (Partner API)
+    5. Other regional marketplaces (Ajio, Nykaa, etc.)
 
 ---
 
@@ -146,7 +149,7 @@ The user role architecture for initial release is strictly locked to **two roles
    - **Privacy by Design & Keyed Cryptographic Hashing**:
      - Raw emails and raw client IP addresses are **NEVER stored** in rate-limiting database records.
      - Email normalization: `.trim().toLowerCase()`.
-     - Key derivation: Computes HMAC-SHA256 digests using dedicated `AUTH_THROTTLE_SECRET` (minimum 32 characters, falling back securely to `SESSION_INACTIVITY_SECRET`).
+     - Key derivation: Computes HMAC-SHA256 digests using a strictly dedicated `AUTH_THROTTLE_SECRET` configured as a 64-character hexadecimal string (32 bytes of entropy, `/^[0-9a-fA-F]{64}$/`), cryptographically independent from `SESSION_INACTIVITY_SECRET`. No fallback to `SESSION_INACTIVITY_SECRET` is permitted, and missing or malformed configuration fails securely in production.
      - Composite bucket keys: `HMAC_SHA256(bucketType + ":" + identifier, secret)`.
    - **Anti-Account-Denial-of-Service Guarantee (CRITICAL)**:
      - Global account lockouts (locking an account across all IPs after 5 failures) are **strictly prohibited** because they permit malicious third parties to DoS legitimate Business Owners simply by script-spamming their public email addresses.
@@ -161,20 +164,20 @@ The user role architecture for initial release is strictly locked to **two roles
      2. **IP-Wide Credential Stuffing Throttling (`IP`)**:
         - Threshold: 20 failed attempts across multiple accounts from a single IP within 15 minutes.
         - Cooldown: 30 minutes base cooldown for that IP across all accounts.
-     3. **Password Recovery Throttling (`RECOVERY_EMAIL` and `RECOVERY_IP`)**:
-        - Email Threshold: Maximum 3 recovery requests per email within 15 minutes $\rightarrow$ 15-minute cooldown.
-        - IP Threshold: Maximum 10 recovery requests per IP within 15 minutes $\rightarrow$ 30-minute cooldown.
+     3. **Password Recovery Throttling (`RECOVERY_SOURCE_ACCOUNT` and `RECOVERY_IP`)**:
+        - Source-Bound Account Threshold (`RECOVERY_SOURCE_ACCOUNT`): Composite account + source-IP bucket (`accountHash:ipHash`), maximum 3 recovery requests per 15 minutes $\rightarrow$ 15-minute base cooldown; an attacker using one source cannot prevent a legitimate account owner using another source from recovering their password.
+        - IP Threshold (`RECOVERY_IP`): Maximum 10 recovery requests per IP within 15 minutes $\rightarrow$ 30-minute base cooldown. User-facing recovery responses remain generic to prevent email enumeration.
      4. **Successful Authentication Reset**:
         - Successful password verification in `loginAction` resets the `ACCOUNT_IP` bucket (`attempts = 0`, `blockedUntil = null`, `cooldownCount = 0`).
    - **Trusted Client IP Extraction Strategy**:
-     - Evaluates request headers in strict priority order:
-       1. `cf-connecting-ip`: Cloudflare edge proxy (cannot be forged by downstream clients).
-       2. `x-real-ip`: Standard reverse proxy client IP (Vercel / Nginx).
-       3. `x-forwarded-for`: Parses the leftmost valid IP address from client side.
-     - Safe fallback: Returns `127.0.0.1` in development (`NODE_ENV === "development"`), and `unknown_source` in production when headers are missing or unparseable. Malformed headers and injection payloads (`<script>`) are rejected via strict IPv4/IPv6 regex.
+     - Evaluates explicitly configured `TRUSTED_PROXY_STRATEGY` (see §16, items 28–29) with strict IPv4/IPv6 sanitization:
+       1. `"none"` *(Production Default)*: Client-supplied proxy headers are never trusted; falls back to `unknown_source` degraded mode.
+       2. `"cloudflare"`: Uses sanitized `cf-connecting-ip`; `"reverse-proxy"`: uses sanitized `x-real-ip`.
+       3. `"forwarded"`: Parses sanitized `x-forwarded-for` strictly from the right using configured `TRUSTED_PROXY_HOPS` (default `1`).
+     - Safe fallback & degraded mode: Returns `127.0.0.1` in development (`NODE_ENV === "development"`) when unconfigured/missing, and `unknown_source` when headers are missing, untrusted, or unparseable (malformed headers/injection payloads rejected). Unknown-source attempts never create or increment shared database buckets; the safe degraded mode relies on Supabase-native endpoint and IP protections.
    - **Concurrency Guarantees & Transaction Isolation**:
-     - Database operations execute inside atomic Prisma `$transaction` blocks (`BEGIN ... COMMIT`).
-     - Race conditions on bucket creation are safely handled: If two concurrent requests hit a `P2002` unique constraint collision on `bucketKey`, the engine catches the exception and immediately falls through to update the newly created row.
+     - Primary production database operations execute via native parameterized PostgreSQL atomic UPSERT (`INSERT ... ON CONFLICT ("bucketKey") DO UPDATE ... RETURNING attempts, "blockedUntil", "cooldownCount"`), guaranteeing row-level atomic counter and cooldown updates.
+     - Atomic UPSERT eliminates the PostgreSQL `25P02` aborted-transaction defect (catching Prisma `P2002` inside an interactive `$transaction` aborts the transaction block rather than safely falling through) and prevents lost updates under concurrent load.
    - **Database Unavailability & Fail-Safe Operation**:
      - If PostgreSQL is temporarily unreachable during the rate-limit check, the system logs a high-severity alert (`[RateLimit Check Error - Fallback to Provider]`) and allows the request to proceed to Supabase Auth's native rate limits.
      - This ensures that an internal PostgreSQL network blip does not lock out all Business Owners from running their businesses, while logging the incident for operational triage.
@@ -222,10 +225,10 @@ The user role architecture for initial release is strictly locked to **two roles
 
 *Status*: **Planned for Future Phases (Architectural Planning Only)**
 
-1. **Amazon (Selling Partner API - SP-API)**: Order notifications, retrieval, shipment confirmation, feed-based inventory updates, FBM/FBA handling.
-2. **Flipkart (Seller API)**: Order management API, fulfillment API (label generation, manifest download), listing inventory sync.
-3. **Meesho (Supplier API / Integration Layer)**: Order polling/webhooks, label printing, RTO tracking, inventory sync.
-4. **Myntra (Partner Portal / Omnichannel API)**: Order management, catalog mapping, dispatch manifests, return inspection integration.
+1. **Amazon (Selling Partner API - SP-API)**: Restricted Role / DPP approval work proceeds in parallel with Flipkart integration (order notifications, retrieval, shipment confirmation, feed-based inventory updates, FBM/FBA handling).
+2. **Flipkart (Seller API v3.0)**: **First live API adapter** — order management API, fulfillment API (label generation, manifest download), listing inventory sync.
+3. **Meesho (Interim Manual CSV/XLSX Workflow)**: Manual CSV/XLSX import/export for orders and settlements until official third-party API access is verified. Official third-party API and webhook availability remain **UNVERIFIED** (no live polling or webhook ingestion assumed or approved).
+4. **Myntra (Partner Portal / Omnichannel API — Future Scope, Excluded from Initial Launch)**: Order management, catalog mapping, dispatch manifests, return inspection integration.
 
 ---
 
@@ -278,9 +281,9 @@ The agreed technology direction is strictly defined below. No substitutions or u
 | **Form Validation** | Yup | *(Phase 2+)* | Schema validation coupled with Formik. |
 | **Database** | Supabase PostgreSQL | *(Phase 3+)* | Relational database. |
 | **Object-Relational Mapping (ORM)** | Prisma | *(Phase 3+)* | Type-safe database queries and automated migrations. |
-| **Background Processing** | Node.js + TypeScript Worker | *(Phase 6+)* | Standalone worker service (Later phase). |
-| **Job Queue Engine** | BullMQ | *(Phase 6+)* | Redis-backed distributed task queue (When worker is introduced). |
-| **Queue Storage** | Redis | *(Phase 6+)* | In-memory store for BullMQ and caching (When worker is introduced). |
+| **Background Processing** | PostgreSQL-backed `MarketplaceSyncJob` (MVP); Node.js + TypeScript Worker (`apps/worker`, Deferred) | *(MVP: PostgreSQL + Cron)* | Approved MVP uses PostgreSQL-backed `MarketplaceSyncJob` (`FOR UPDATE SKIP LOCKED`, lease-expiry fencing, secured cron). `apps/worker` is deferred until workload justifies it and Product Owner approves. |
+| **Job Queue Engine** | BullMQ *(Deferred)* | *(Deferred — Not in MVP)* | Deferred until workload justifies dedicated queuing and the Product Owner approves the implementation plan; MVP uses PostgreSQL-backed `MarketplaceSyncJob`. |
+| **Queue Storage** | Redis *(Deferred)* | *(Deferred — Not in MVP)* | Deferred until workload justifies BullMQ/Redis and the Product Owner approves the implementation plan; MVP requires zero Redis infrastructure. |
 
 ---
 
@@ -289,7 +292,7 @@ The agreed technology direction is strictly defined below. No substitutions or u
 ### 10.1 Monorepo Structure (Approved)
 - Managed via Turborepo (`v2.11.10`) and standard `npm` workspaces (`apps/*`, `packages/*`).
 - Root `packageManager` locked to `npm@10.9.2`.
-- Decouples applications (`apps/web`, `apps/worker`) from modular packages (`packages/database`, `packages/validation`, `packages/shared`, `packages/config`).
+- Decouples applications (`apps/web`, `apps/worker`) from modular packages (`packages/database`, `packages/shared`, `packages/config`) — with shared Yup validation schemas, types, and constants housed in `packages/shared`.
 - Shared domain types and utility contracts reside in `packages/shared` (no redundant `packages/types` package).
 
 ### 10.2 Architectural Decision Records (ADR Status)
@@ -298,9 +301,9 @@ The agreed technology direction is strictly defined below. No substitutions or u
 - **ADR-003 (Approved)**: Use Formik + Yup for form state and validation (no React Hook Form).
 - **ADR-004 (Approved)**: Use Tailwind CSS v4 and shadcn/ui for UI design system.
 - **ADR-005 (Approved)**: User roles locked to Platform Admin (manually provisioned) and Business Owner (1 workspace per owner, 1 owner per workspace). No staff roles in initial release.
-- **ADR-006 (Pending Approval)**: Authentication solution selection (Supabase Auth vs NextAuth/Auth.js vs Custom Auth).
-- **ADR-007 (Pending Approval)**: Multi-tenancy database isolation model (PostgreSQL RLS with tenant_id vs Schema-per-tenant).
-- **ADR-008 (Pending Approval)**: Redis deployment strategy (Upstash serverless Redis vs self-hosted Redis vs managed cloud Redis).
+- **ADR-006 (Approved)**: Authentication solution finalized on **Supabase Auth** (`@supabase/ssr`, HTTP-only cookies, HMAC-SHA256 rolling 7-day inactivity timeout, and PostgreSQL `AuthRateLimit`, as implemented and verified in Phase 2).
+- **ADR-007 (Approved — 2026-12-01)**: **Shared PostgreSQL schema (Option 1)** with server-derived `TenantContext` (`session.workspace.id`), mandatory workspace-scoped repositories and domain services, composite foreign keys `(workspaceId, parentId)` (`onDelete: Restrict`), and explicit application-level validation (`OFK+APP` and semantic parent-child consistency), preserving existing database connection architecture and PgBouncer transaction pooling (`DATABASE_URL` port `6543`). **No PostgreSQL RLS in MVP** (transaction-local RLS with a restricted DB role may be evaluated only as optional future defense-in-depth, not an approved commitment or scheduled requirement).
+- **ADR-008 (Deferred)**: **Redis / BullMQ deployment is deferred** — no Redis deployment is approved for the current MVP architecture (background jobs use PostgreSQL-backed `MarketplaceSyncJob` with `FOR UPDATE SKIP LOCKED`, lease-expiry fencing, and secured cron). Reconsider only when workload justifies it and the Product Owner approves.
 - **ADR-009 (Approved)**: Shared base TypeScript configuration managed through `@oms/config` (`tsconfig.base.json` / `base.json`), enforcing ES2022 target, Bundler resolution, and strict compiler checking.
 - **ADR-010 (Approved)**: Standardize on TypeScript 6.0.3 across monorepo due to `typescript-eslint` lack of support for TypeScript 7.0.
 - **ADR-011 (Approved)**: Configure Tailwind CSS v4 using modern `@tailwindcss/turbopack` integration for high-performance builds.
@@ -431,12 +434,12 @@ Reusable building blocks that enforce consistent patterns across all future modu
 ```
 oms/
 ├── .git/
-├── PROJECT_MASTER_CONTEXT.md       # Single authoritative project context document (v1.6.0)
+├── PROJECT_MASTER_CONTEXT.md       # Single authoritative project context document (v2.7.1)
 ├── package.json                    # Root npm workspace configuration (Turborepo 2.11.10)
 ├── package-lock.json               # Locked root dependencies
 ├── turbo.json                      # Turborepo task pipeline
 ├── .gitignore                      # Git ignore rules
-├── docs/                           # Documentation directory
+├── docs/                           # Phase 3.1 (frozen) & Phase 3.2 planning specifications
 ├── apps/
 │   ├── web/                        # Next.js SaaS Web Application: @oms/web (Port 3002)
 │   │   ├── components.json         # shadcn/ui configuration (base-nova, neutral, Tailwind v4)
@@ -503,8 +506,7 @@ oms/
     │   ├── tsconfig.base.json
     │   └── base.json
     ├── database/                   # Prisma schema, client, and migrations (Directory created)
-    ├── validation/                 # Shared Yup schemas & form validators (Directory created)
-    └── shared/                     # Shared cross-cutting domain types, constants and utilities (Directory created)
+    └── shared/                     # Shared Yup validation schemas, domain types, constants, and utilities (Directory created)
 ```
 
 ---
@@ -518,10 +520,17 @@ oms/
   - 1.4: Next.js Web Application Foundation & Port 3002 Verification *(Completed)*
   - 1.5: Complete Design System, Application Shell & Reusable UI Components *(Completed)*
 - **Phase 2: Authentication, Accounts & Workspace Implementation** *(Completed)*
-- **Phase 3: Database Schema Design & Multi-Tenancy Engine (Prisma + PostgreSQL)**
+- **Phase 3: OMS Market Research, Database Schema & Core Integrations**
+  - **3.1**: Market Research, Domain Specification & Domain Freeze *(Completed — Domain FROZEN on 2026-12-01)*
+  - **3.2**: MVP Database & Core Domain Services *(Planning Refined — NOT IMPLEMENTED; see `docs/PHASE_3_2_IMPLEMENTATION_PLAN.md`)*
+  - **3.3**: Connection & Credential Security Foundation *(Planned — Not Started)*
+  - **3.4**: Flipkart Seller API v3 Adapter & Core Operations *(Planned — Not Started)*
+  - **3.5**: Returns, RTO & QC *(Planned — Not Started)*
+  - **3.6**: Settlement Ledger & Bank Reconciliation *(Planned — Not Started)*
+  - **3.7**: Amazon SP-API, Reporting & Scaling *(Planned — Not Started)*
 - **Phase 4: Workspace Settings & User Profile Management**
 - **Phase 5: Catalog & Multi-Marketplace SKU Mapping Engine**
-- **Phase 6: Marketplace Integration Services (Amazon, Flipkart, Meesho, Myntra)**
+- **Phase 6: Additional Marketplace Integration Expansion** *(Subject to the approved Phase 3.1 integration sequence, verified official API availability and access, and explicit Product Owner approval)*
 - **Phase 7: Centralized Order Management System & State Machine**
 - **Phase 8: Inventory Synchronization & Stock Protection Engine**
 - **Phase 9: Shipping, Logistics & Fulfilment Workflows**
@@ -545,6 +554,8 @@ oms/
 | **Visual Redesign** | Complete Visual Design System & UI Redesign | **Completed** | 2026-11-03 | Implemented approved visual identity (Electric Cobalt `#1D4ED8` + Midnight Navy `#0B1120` + Commerce Emerald `#059669`). Replaced monochrome shadcn defaults with rich, professional SaaS styling across authentication, application shell, settings, and shared components. Configured Inter font, updated Tailwind v4 `@theme inline` variables, refined 16+ UI primitives, redesigned PageHeader/StatCard/DataTable/EmptyState/ErrorState, dark navy gradient AuthLayout (`from-[#070D18] via-[#0B1528] to-[#122344]`), elevated 24px auth cards with interior icons. All checks passed (`tsc` 0 errors, `eslint` 0 errors, 18/18 tests passed, `next build` 11/11 routes, `turbo run build` 26.08s, automated browser verification on desktop and mobile viewports with screenshots). |
 | **Visual Verification & Corrections** | Final Verification & Minor Corrections | **Completed** | 2026-11-03 | Removed unverified "AES-256 encrypted" claim in `AuthLayout.tsx` and replaced with truthful "Single business workspace per Business Owner · Strict tenant isolation". Made local development port indicators (`Dev · Port 3002`) conditional on `process.env.NODE_ENV !== "production"` in `AppHeader.tsx` and `AuthLayout.tsx`. Removed port number from account session device line. Verified single uniform installed version is Next.js 16.4.4. All final automated tests passed (`test` 18/18, `tsc` 0 errors, `eslint` 0 errors, `next build` 11/11 routes, `turbo run build` 100% success). Captured desktop Business Profile and mobile settings screenshots. |
 | **Phase 2 Security Hardening** | Final Authentication & Workspace Security Hardening | **Completed** | 2026-11-03 | Hardened 1:1 canonical User-Workspace database relationship (no redundant `User.workspaceId` column; `Workspace.ownerId @unique` strictly enforced). Implemented server-verified 7-day inactivity timeout with HMAC-SHA256 timestamp signature bound to `userId` and 15-minute write throttle. Hardened Platform Admin CLI script against command-line argument password exposure, enforced password complexity, and blocked promotion of existing Business Owners or workspace owners. Hardened registration and provisioning (public registration strictly writes `BUSINESS_OWNER`, safe idempotent recovery for unprovisioned accounts, error sanitization). Migrated deprecated `middleware.ts` to Next.js 16.4.4 `proxy.ts` convention, eliminating deprecation warning. Removed unverified "Strict tenant isolation" claim from `AuthLayout` footer and replaced with neutral "Single business workspace per Business Owner". Created 14 automated tests in `packages/shared/tests/tenant-isolation.test.mjs` covering all 9 tenant isolation vectors and 4 inactivity checks (32/32 tests passed across workspace). Passed all typecheck (0 errors), lint (0 errors), Next.js production build (11/11 routes), Turborepo build, and live browser tests on port 3002. |
+| **Phase 3.1** | Approved Market Research, Domain Specification & Domain Freeze | **Completed (FROZEN)** | 2026-12-01 | Product Owner approved `docs/PHASE_3_1_OMS_RND_AND_DOMAIN_SPECIFICATION.md` on 2026-12-01; domain frozen (26 entities: 18 MVP, 4 Phase 3.5, 4 Phase 3.6; 4 approved PO decisions). Phase 3.2 not started. |
+| **Phase 3.2 (Planning)** | Phase 3.2 MVP Architecture Assessment & Implementation Plan (ADR-007 Approved) | **Planning Refined (NOT IMPLEMENTED)** | — | PO approved ADR-007 Option 1 (`2026-12-01`); refined implementation blueprint recorded in `docs/PHASE_3_2_IMPLEMENTATION_PLAN.md`. Implementation NOT started. |
 
 ---
 
@@ -635,7 +646,7 @@ oms/
 | 4 | **Supabase Dashboard Configuration** | Service Setup | **Resolved & Verified in v2.3.1**: In Supabase Dashboard, email confirmation has been disabled (`Confirm email: OFF`). Verified live public registration creates immediately confirmed user identities (`email_confirmed_at != null`) and immediate active session (`session != null`), allowing instant redirection to workspace dashboard and protected routes without external email delivery delays or SMTP rate limit bottlenecks. | Resolved & Verified |
 | 5 | **Supabase Storage Bucket for Logos** | File Storage | Optional business logo upload requires creating a Supabase Storage bucket (`workspace-logos`) with public read policies. File upload UI is prepared; direct upload action is deferred until storage is configured. | Deferred to Storage Phase |
 | 6 | **Multi-Tenancy Model & Migration Status** | Database | **Phase 2 Complete & Verified Live**: Migrations applied (`20261103000000` & `20261103000001`). Schema, column, and index parity verified across live PostgreSQL. Strict tenant isolation verified across two independent test owners (Owner A $\rightarrow$ Workspace A, Owner B $\rightarrow$ Workspace B). Zero residual test data. | Phase 2 Complete |
-| 7 | **Redis Infrastructure** | DevOps / Queue | Decision required: Upstash Redis (serverless) vs Managed Redis vs Self-hosted. Note: Authentication rate limiting is now fully implemented via PostgreSQL and Prisma without requiring Redis; Redis remains an architectural candidate for distributed message queues in Phase 6+. | Deferred to Phase 6+ |
+| 7 | **Redis Infrastructure** | DevOps / Queue | **Deferred (No Redis Deployment Approved for MVP)**: Authentication rate limiting uses PostgreSQL (`AuthRateLimit`), and MVP background processing uses PostgreSQL-backed `MarketplaceSyncJob` (`FOR UPDATE SKIP LOCKED`, lease-expiry fencing, secured cron). Redis, BullMQ, and standalone `apps/worker` are deferred with no approved provider; reconsider only when actual workload justifies dedicated infrastructure and the Product Owner explicitly approves the implementation plan. | Deferred (Not in MVP) |
 | 8 | **OneDrive Consideration** | Environment / I/O | Workspace is inside OneDrive (`c:\Users\hp\OneDrive\...`). OneDrive may lock files or throttle large `node_modules` sync. Monitor performance. | Environment Warning |
 | 9 | **Next.js Middleware Deprecation Warning** | Framework Convention | **Resolved**: Migrated `apps/web/src/middleware.ts` to `apps/web/src/proxy.ts` adhering to Next.js 16 conventions (`export async function proxy`). The deprecation warning is eliminated, and routing behavior is verified intact. | Resolved |
 | 10 | **Authentication Rate Limiting Security Review** | Security / Architecture | **Resolved in Phase 2 (v2.2.0)**: Completed comprehensive security review and corrections: (1) Eliminated unknown-source shared lockouts via safe degraded mode; (2) Implemented conservative configurable proxy strategy (`TRUSTED_PROXY_STRATEGY`); (3) Bound password recovery throttling per `(account, source)` to eliminate recovery DoS; (4) Required independent 64-hex `AUTH_THROTTLE_SECRET`; (5) Established bounded opportunistic and scheduled cron (`/api/cron/cleanup-rate-limits`) cleanup paths while strictly preserving active cooldowns. | Resolved |
@@ -645,14 +656,93 @@ oms/
 
 ---
 
-## 19. Future Approved Requirements
+## 19. Future Approved Requirements & Conditional Future Candidates
 
-- Amazon SP-API credential vault and order sync worker.
-- Flipkart Seller API credential vault and order sync worker.
-- Meesho Supplier API integration with RTO status tracker.
-- Myntra Partner API synchronization.
+- Amazon SP-API credential vault and synchronization following the approved PostgreSQL-backed `MarketplaceSyncJob` and secured-cron architecture (post-Restricted Role / DPP approval).
+- Flipkart Seller API v3.0 credential vault and synchronization following the approved PostgreSQL-backed `MarketplaceSyncJob` and secured-cron architecture.
+- Meesho (Approved Interim Workflow & Conditional Future API): Meesho's approved interim workflow is manual CSV/XLSX import/export for orders and settlements; official third-party API and webhook availability remain **UNVERIFIED**, and automated Meesho API integration and automated RTO status tracking are conditional future candidates only, requiring technical verification and explicit Product Owner approval.
+- **Myntra Partner API (Conditional Future Candidate)**: Explicitly excluded from the initial launch. Any future integration requires verification of official API availability and access, plus explicit Product Owner approval under the Phase 6 additional marketplace expansion gate.
 - Automated packing slip and GST-compliant tax invoice generation.
 - Barcode-driven picking and dispatch verification.
+
+---
+
+## Phase 3.1 — Approved Market Research, Domain Specification & Domain Freeze
+
+### A. Approval and Freeze Status
+- **Product Owner Approval Date**: **2026-12-01**
+- **Freeze Status**: Phase 3.1 domain is officially **FROZEN**.
+- **Authoritative Specification Path**: `docs/PHASE_3_1_OMS_RND_AND_DOMAIN_SPECIFICATION.md`
+- **Implementation Mandate**: All future implementation (Phase 3.2 onward) must strictly follow `docs/PHASE_3_1_OMS_RND_AND_DOMAIN_SPECIFICATION.md`.
+- **Change Control**: Any change to frozen domain decisions, entities, relationships, quantities, invariants, or workflows requires explicit Product Owner approval and corresponding updates to both the specification document and `PROJECT_MASTER_CONTEXT.md`.
+
+### B. Four Approved Product Decisions
+1. **First Live Integration**: **Flipkart Seller API v3.0** is the first live integration; **Amazon SP-API** Restricted Role / DPP approval work proceeds in parallel.
+2. **Meesho Interim Workflow**: **Meesho** uses **manual CSV/XLSX import/export** for orders and settlements until official third-party API access is verified.
+3. **Background Jobs**: **PostgreSQL-backed `MarketplaceSyncJob`** with `FOR UPDATE SKIP LOCKED`, lease-expiry fencing (`leaseGeneration`), and secured cron; defer **Redis**, **BullMQ**, and **`apps/worker`** until justified by workload.
+4. **Package Entity**: **No separate `Package` entity in MVP**; parcel dimensions, weight, AWB, and tracking remain directly on `Shipment`.
+
+### C. Frozen Domain Model
+- **Total Business Entities**: **26** business entities (alongside existing Phase 2 auth/platform tables `User`, `Workspace`, `AuditLog`, and `AuthRateLimit`).
+  - **18 MVP-Required Entities**: `MarketplaceAccount`, `MarketplaceCredential`, `Warehouse`, `Product`, `ProductVariant`, `ProductCostHistory`, `MarketplaceListing`, `InventoryBalance`, `InventoryMovement`, `InventoryReservation`, `InventoryShortage`, `Order`, `OrderItem`, `Shipment`, `ShipmentItem`, `ShipmentDispatchItem`, `MarketplaceSyncJob`, `WebhookEvent`.
+  - **4 Optional Phase 3.5 Entities**: `ReturnRequest`, `ReturnItem`, `ReturnInspection`, `RefundTransaction`.
+  - **4 Future Phase 3.6 Entities**: `SettlementBatch`, `FinancialTransaction`, `BankPayout`, `BankReconciliationMatch`.
+- **Tenant Ownership Breakdown**:
+  - **25** business entities with required non-null `workspaceId` (`onDelete: Restrict`).
+  - **`WebhookEvent` (1 entity)** is the sole business entity with nullable `workspaceId`.
+  - **0 global business entities**.
+- **Operational Scope Locks**:
+  - Strictly **one `Warehouse` per `Workspace`** in MVP (`Warehouse.workspaceId @unique`).
+  - Roles remain **`PLATFORM_ADMIN` and `BUSINESS_OWNER` only** (`Workspace.ownerId @unique`).
+  - **No staff RBAC** or employee sub-accounts in MVP.
+
+### D. Critical Frozen Business Invariants
+*(Detailed definitions, schemas, SQL constraints, and worked examples reside in `docs/PHASE_3_1_OMS_RND_AND_DOMAIN_SPECIFICATION.md`.)*
+
+1. **`InventoryBalance` Zero Initialization & Append-Only `InventoryMovement` Ledger (§5.1, §16)**: Every newly created `InventoryBalance` starts at `0` for `onHandQty`, `damagedQty`, `reservedQty`, and `safetyStockQty` with non-negative `CHECK` constraints (`damagedQty <= onHandQty`). Every balance update must execute inside the same `prisma.$transaction` as append-only `InventoryMovement` row(s); `OPENING_STOCK` is the sole mechanism for importing opening stock (`idempotencyKey` deduplicated), `DAMAGED` is a physical sub-bucket inside `ON_HAND`, and each bucket column reconciles independently to the sum of its own movements without mutating historical movement rows.
+2. **Atomic Inventory Reservation & Shortage Handling (§5.2, §6)**: Sorts `productVariantId ASC` before acquiring `FOR UPDATE` locks to prevent AB-BA deadlocks, reserves `MIN(requiredQty, internalReservableQty)` where `internalReservableQty = max(0, (onHandQty - damagedQty) - reservedQty)`, records `InventoryReservation` + `RESERVED` `InventoryMovement`, and records/resolves 1 `InventoryShortage` row per `OrderItem` FIFO.
+3. **Immutable `ShipmentDispatchItem` Snapshots (§7.2, §7.3)**: `ShipmentDispatchItem` holds zero mutable fields (`entryType = DISPATCH | REVERSAL`) and persists immutable `dispatchUnitCostSnapshot` and `reservationAllocationsJson` (both `DISPATCH` consumption and `REVERSAL` restoration per allocation, failing closed via `INVALID_ALLOCATION_SNAPSHOT` rather than reconstructing from live stock).
+4. **Per-Dispatch Signed Handover & Outcome Attribution (§7.2, §7.5)**: Signed handover events (`CARRIER_HANDOVER_CONFIRMED`, `CARRIER_HANDOVER_CORRECTED`, `CARRIER_RETURN_TO_SELLER`) and delivery/RTO events (`DELIVERY_CONFIRMED`, `DELIVERY_FAILED`, `RTO_INITIATED`, `RTO_RECEIVED`, `DELIVERY_CORRECTED`, `DELIVERY_RETRY_ATTEMPTED`) append to `AuditLog` (`idempotencyKey String? @unique`, `@@index([workspaceId, resource, resourceId])`), reference exactly one `ShipmentDispatchItem` (`entryType = DISPATCH`), and reconcile atomically onto `ShipmentItem`; multi-batch events missing dispatch identity fail closed (`DELIVERY_ATTRIBUTION_REVIEW_REQUIRED`).
+5. **Seller Custody vs. Carrier Custody & Handover Protection (§7.1, §7.2)**: `sellerCustodyQty(d) = unreversedQty(d) - effectiveHandedOver(d) >= 0`, `carrierInTransitQty(d) = effectiveHandedOver(d) - deliveredQty(d) - deliveryFailedQty(d) - rtoInitiatedQty(d) >= 0`, and `inTransitQty(d) = sellerCustodyQty(d) + carrierInTransitQty(d)`. Enforces `0 <= deliveredQty(d) + deliveryFailedQty(d) + rtoInitiatedQty(d) <= effectiveHandedOver(d) <= unreversedQty(d)` (mirrored on `ShipmentItem` as `deliveredQty + deliveryFailedQty + rtoInitiatedQty <= handedOverQty <= dispatchedQty`). `CARRIER_RETURN_TO_SELLER` and negative `CARRIER_HANDOVER_CORRECTED` are strictly bounded by `|qtyDelta| <= carrierInTransitQty(d)`, failing closed (`HANDOVER_CONFLICT_REVIEW_REQUIRED`) on outcome conflicts.
+6. **Per-Dispatch Reversal Eligibility (§7.2)**: `maxReversible(d) = min(unreversedQty(d) - effectiveHandedOver(d), unreversedQty(d) - deliveredQty(d) - deliveryFailedQty(d) - rtoInitiatedQty(d))`, evaluated strictly per dispatch batch rather than aggregate `ShipmentItem` counters.
+7. **Eight Delivery Transitions, Cumulative `DELIVERY_CORRECTED` Caps & Idempotency (§7.4)**: Governs Dispatch (#1) through Delivery Correction (#8). `IN_TRANSIT` delivery, failure, and RTO transitions (#3 `IN_TRANSIT`, #4, #6 `IN_TRANSIT`) gate strictly on `carrierInTransitQty(d)` rather than `inTransitQty(d)`. Transition #8 (`DELIVERY_CORRECTED`) uses deterministic `FOR UPDATE` locking (`ShipmentItem` -> `ShipmentDispatchItem` `d` -> target `DELIVERY_CONFIRMED` `AuditLog`), verifies same workspace/shipment/shipmentItem/dispatch and cumulative cap `0 < q <= remainingCorrectableQty(targetAuditLogId) = originalDeliveryQty(targetAuditLogId) - previouslyCorrectedQty(targetAuditLogId)`, requires explicit `correctionDestination` (`CARRIER_IN_TRANSIT | RTO_INITIATED`), and guarantees idempotent retries via unique `AuditLog.idempotencyKey` and atomic `P2002` rollback.
+8. **`Shipment.internalStatus` Deterministic 14-Rule Precedence (§7.6)**: Atomically updated cached projection evaluated top-to-bottom across all `ShipmentItem`s (with Priority 11 `DELIVERY_FAILED_AWAITING_RETRY` requiring `SUM(inTransitQty) == 0`); invalid quantity states fail into `INVALID_QUANTITY_INVARIANT`.
+9. **Multi-Source `ReturnInspection` Cost Allocation & Reversal (§8.1, §8.2)**: Separate CIR (`deliveredQty`) and RTO (`rtoInitiatedQty`) eligibilities; immutable `ACTIVE` `ReturnInspection` rows with `disposition` (`RESTOCK | MARK_DAMAGED | CLAIM_REJECTED`) and `costAllocationsJson` spanning multiple `ShipmentDispatchItem` batches (`status = REVERSED` performs full-row reversal + compensating inventory movements).
+10. **Financial Sign Conventions & Future Reconciliation (§9, §10)**: Signed `FinancialTransaction.amount` (`+` credits, `-` deductions), `POSTED`/`SETTLED` status filtering only, no double subtraction across `RefundTransaction` and `REFUND_DEDUCTION`, 4 distinct margin/payout metrics, COD `UNVERIFIED` exclusion, and `FOR UPDATE`-guarded `BankReconciliationMatch` allocation limits across `SettlementBatch` and `BankPayout`.
+11. **`MarketplaceSyncJob` Lease Fencing (§11)**: Claiming via `FOR UPDATE SKIP LOCKED`, conditional updates fenced on `(id, lockedBy, leaseGeneration, status='RUNNING', leaseExpiresAt > NOW())`, and 7-step atomic OAuth credential rotation (`tokenRefreshLockOwner` + `tokenRefreshGeneration`).
+12. **Webhook Security & Null-Safe Deduplication (§12)**: Strict HTTPS `SigningCertURL` host/path/size/cert validation for SNS and SNS-over-SQS, IAM/Queue-Policy + TLS for direct SQS, constant-time HMAC-SHA256 for Flipkart, and `"unmerged:{receivedUuid}"` (`UNRESOLVED_NO_DEDUP`) for unresolved events without writing tenant tables.
+13. **Tenant Isolation & Composite Foreign-Key Protections (§15, §16)**: All 25 required-workspace business entities enforce `@@unique([workspaceId, id])` and DB composite FKs `(workspaceId, parentId)` (`onDelete: Restrict`) for parent relationships (**CFK** / **OPT-CFK**), paired with server-side `session.workspace.id` derivation and `OFK+APP` validation for JSON provenance arrays and nullable `WebhookEvent`.
+
+### E. Implementation Roadmap
+- **Phase 3.1**: Complete — domain **FROZEN** (Approved 2026-12-01).
+- **Phase 3.2**: MVP database and core domain services *(Not Started)*.
+- **Phase 3.3**: Connection and credential security foundation *(Not Started)*.
+- **Phase 3.4**: Flipkart Seller API v3 adapter and core operations *(Not Started)*.
+- **Phase 3.5**: Returns, RTO, and QC *(Not Started)*.
+- **Phase 3.6**: Settlement ledger and bank reconciliation *(Not Started)*.
+- **Phase 3.7**: Amazon SP-API, reporting, and scaling *(Not Started)*.
+
+### F. Known External Uncertainties
+The following external marketplace facts remain explicitly **UNVERIFIED** and must not be assumed during design or implementation without formal verification:
+- Exact Flipkart Seller API rate limits (RPS thresholds).
+- Cross-seller global uniqueness of Flipkart webhook `eventId`.
+- Meesho official third-party API and webhook availability.
+
+---
+
+## Phase 3.2 — Approved Tenancy Architecture (ADR-007) & Planning Reference
+
+- **Supporting Planning Document**: `docs/PHASE_3_2_IMPLEMENTATION_PLAN.md` (`Status: PLANNING REFINED — IMPLEMENTATION NOT STARTED`)
+- **Phase 3.1 Status**: Remains **FROZEN** (`docs/PHASE_3_1_OMS_RND_AND_DOMAIN_SPECIFICATION.md`, approved `2026-12-01`).
+- **Phase 3.2 Status**: **NOT IMPLEMENTED** (schema, migrations, and domain services remain unbuilt; awaiting explicit Product Owner authorization to begin implementation).
+- **Approved Tenancy Architecture (`ADR-007` — Approved `2026-12-01`)**:
+  - **Shared PostgreSQL schema (Option 1)** with PgBouncer transaction pooling (`DATABASE_URL` port `6543`) preserved intact.
+  - Mandatory server-derived `TenantContext` (`session.workspace.id` after asserting `workspace.ownerId === user.id`, or verified internal system job/webhook resolution) and separate `PlatformAdminContext` (`requirePlatformAdmin()`) minted exclusively by unexported/module-private runtime capability mechanisms (e.g., private `WeakSet` or closure-protected symbol inside trusted server construction paths) so services reject forged or plain lookalike objects at runtime; no public context factories are exposed and ordinary tenant services never accept null/omitted `workspaceId` as an admin bypass.
+  - DB composite foreign keys `(workspaceId, parentId)` (`onDelete: Restrict`, preserving `MATCH SIMPLE` on `OPT-CFK`) paired with mandatory explicit application-level / in-transaction (`FOR UPDATE`) validation for cross-branch semantic lineage (`ShipmentItem` order match, `InventoryReservation` SKU/balance match, `InventoryShortage` order/SKU match, `ShipmentDispatchItem` item/parent match, `InventoryMovement` ledger/balance parity, `WebhookEvent` resolved account parity, `ProductCostHistory`/`InventoryMovement` server-derived `actorId`) and `OFK+APP` JSON checks.
+  - **No PostgreSQL RLS in MVP** (transaction-local RLS with a restricted DB role is not committed or scheduled; optional future evaluation only).
+- **Mandatory Implementation Safeguards Refined in Plan**:
+  - **Inventory Safety-Stock Semantics (`§5.1`, `§6`)**: Normal order reservation uses `internalReservableQty = max(0, onHandQty - damagedQty - reservedQty)`; `safetyStockQty` is a logical marketplace-publishing buffer (`availableQty = max(0, sellableQty - reservedQty - safetyStockQty)`) reconciled independently via `InventoryMovement.stockBucket = SAFETY_STOCK`.
+  - **Transactional Idempotency & Strict Audit Logging**: Existing best-effort `logAuditEvent` remains untouched for Phase 2 non-critical logging; critical Phase 3.2 transitions separate the shared `$transaction`/outside-tx `P2002` runner (verifying exact `error.meta.target` and never executing SQL inside `25P02` aborted transactions) from target-aware typed entity resolvers (`AuditLog` via `AuditLog`; `ShipmentDispatchItem`, `InventoryMovement`, `InventoryReservation`, and `MarketplaceSyncJob` via their own typed lookup paths, never cross-substituting entities) with post-rollback workspace, record-identity, and canonical payload equivalence checks.
 
 ---
 
@@ -820,3 +910,232 @@ oms/
      - Confirmed NO database writes or network calls to Supabase occurred during this task.
      - Verified `DEV_SUPABASE_PROJECT_REF` in local `.env` matches the 20-character project reference from `NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL`, and `DIRECT_URL` (parity confirmed).
      - Monorepo remains clean and ready for Phase 3.
+- **2026-11-04 (v2.4.0)**: Phase A: Complete Application UI Structure & Page Layout Foundation.
+  1. **Phase A Objective & Production Architecture**:
+     - Established the complete production-grade UI structure and page layout foundation across all approved modules for both `BUSINESS_OWNER` and `PLATFORM_ADMIN`.
+     - Strictly enforced approved visual design tokens: Electric Cobalt (`#1D4ED8`) and Midnight Navy (`#0B1120`).
+     - Maintained strict zero-fake-data constraint: eliminated all fabricated mock records, quantities, revenue, settlements, returns, or connection counts. All un-ingested modules utilize high-fidelity module readiness empty states (`ModulePlaceholderState`) detailing future pipeline capabilities and architecture.
+     - Target marketplace scope strictly limited to Amazon India, Flipkart, and Meesho (Myntra explicitly excluded from initial launch).
+  2. **Complete Business Owner Route Inventory (33 Pages)**:
+     - **Overview**: Dashboard (`/`).
+     - **Operations**: Orders List (`/orders`), Order Details (`/orders/[orderId]`).
+     - **Catalog**: Products List (`/products`), Create Product (`/products/new`), Product Details (`/products/[productId]`), Edit Product (`/products/[productId]/edit`), Inventory Overview (`/inventory`), Stock Movements Log (`/inventory/movements`).
+     - **Fulfilment**: Picklists (`/fulfilment/picklists`), Picklist Details (`/fulfilment/picklists/[picklistId]`), Shipments (`/fulfilment/shipments`), Shipment Details (`/fulfilment/shipments/[shipmentId]`).
+     - **After Sales**: Returns List (`/returns`), Return Details (`/returns/[returnId]`), RTO Overview (`/returns/rto`).
+     - **Finance**: Settlements List (`/finance/settlements`), Settlement Details (`/finance/settlements/[settlementId]`), Reconciliation Hub (`/finance/reconciliation`).
+     - **Insights**: Reports Hub (`/reports`), Sales Reports (`/reports/sales`), Product Reports (`/reports/products`), Inventory Reports (`/reports/inventory`), Shipping Reports (`/reports/shipping`), Returns Reports (`/reports/returns`), Profitability Reports (`/reports/profitability`).
+     - **Integrations**: Marketplace Connections (`/integrations` — Amazon, Flipkart, Meesho only), Channel Details (`/integrations/[channel]`), Sync History Log (`/integrations/sync-history`).
+     - **Platform / Settings**: Notification Center (`/notifications`), Business Profile (`/settings/business`), Account Settings (`/settings/account`), Subscription & Billing (`/settings/billing`), Billing History (`/settings/billing/history`).
+  3. **Platform Admin Infrastructure & Route Group (8 Pages)**:
+     - Established dedicated superadmin portal with isolated shell (`AdminShell`), sidebar (`AdminSidebar`), and top header (`AdminHeader`).
+     - Implemented strict server-side authorization in `apps/web/src/app/admin/layout.tsx` using `await requirePlatformAdmin()`. Unauthenticated requests redirect to `/login`; unauthorized Business Owners are automatically redirected back to `/?error=forbidden`.
+     - **Platform Admin Routes**: Admin Dashboard (`/admin`), Businesses Directory (`/admin/businesses`), Business Details (`/admin/businesses/[businessId]`), Plans & Features Quotas (`/admin/plans`), Marketplace API Health (`/admin/marketplaces`), Background Sync & Job Queues (`/admin/jobs`), Audit Logs (`/admin/audit-logs`), Platform Settings (`/admin/settings`).
+  4. **Reusable UI Component System & Foundation**:
+     - `StatusBadge` (`apps/web/src/components/shared/StatusBadge.tsx`): Canonical lifecycle badge supporting order statuses (`PENDING`, `CONFIRMED`, `PACKED`, `SHIPPED`, `DELIVERED`, `CANCELLED`, `RTO`), inventory alerts (`IN_STOCK`, `LOW_STOCK`, `OUT_OF_STOCK`), sync states (`ACTIVE`, `SYNCING`, `ERROR`), and business subscription tiers.
+     - `SearchFilterBar` (`apps/web/src/components/shared/SearchFilterBar.tsx`): Debounced search input, channel filter (All, Amazon, Flipkart, Meesho only), and status selector.
+     - `ModulePlaceholderState` (`apps/web/src/components/shared/ModulePlaceholderState.tsx`: Standard empty state for un-ingested modules explaining architectural readiness with action buttons.
+     - `DetailSection` (`apps/web/src/components/shared/DetailSection.tsx`): Structured detail wrapper with responsive key-value grids and property tables.
+     - `PageHeader` (`apps/web/src/components/shared/PageHeader.tsx`): Standardized page title, badge, breadcrumbs array with chevron dividers, and action buttons.
+     - `StatCard` (`apps/web/src/components/shared/StatCard.tsx`): Standard metric presentation card with context pills.
+     - `Button` (`apps/web/src/components/ui/button.tsx`): Enhanced with `asChild` support via `React.cloneElement` for Next.js `<Link>` interoperability without third-party slot packages.
+  5. **Next.js 16 App Router Compilation & Server Component Architecture**:
+     - Preferred Server Components for dynamic route segments (`/orders/[orderId]`, `/products/[productId]`, etc.) to streamline request-time parameter resolution via `await params`.
+     - Removed experimental `cacheComponents: true` and `partialPrefetching: true` from `apps/web/next.config.ts`, restoring standard, stable Next.js App Router dynamic route compilation and Turbopack production builds.
+     - Verified proxy/middleware protected route list (`apps/web/src/proxy.ts`) covers `/fulfilment`, `/finance`, `/integrations`, `/notifications`, and `/admin`.
+  6. **Automated Verification Pipeline Results**:
+     - `npm test`: 91/91 offline unit tests passed (exit code 0).
+     - `npm run typecheck`: 0 TypeScript errors across all 4 workspaces (`@oms/config`, `@oms/database`, `@oms/shared`, `@oms/web`) (exit code 0).
+     - `npm run lint`: 0 ESLint errors across all packages (exit code 0).
+     - `npm run build`: 100% of 47 routes compiled and rendered with Turbopack (exit code 0).
+     - `npm run db:validate`: Schema valid 🚀 (exit code 0).
+     - `npm run db:migrate:status`: Database schema is up to date (exit code 0).
+  7. **Multi-Viewport Responsive Verification via Browser Automation**:
+     - **1440x900 Desktop**: Verified complete dashboard layout, Electric Cobalt sidebar, active route styling, breadcrumbs, search shortcut (`⌘K`), and stat cards.
+     - **1280x800 Desktop**: Verified orders list, order detail layout (`/orders/ORD-7721`), integrations hub (strictly Amazon, Flipkart, Meesho), and server-side `/admin` role guard redirection.
+     - **768x1024 Tablet**: Verified inventory overview, sidebar collapse into hamburger drawer, 2x2 stat card grid, and table presentation without horizontal overflow.
+     - **390x844 Mobile**: Verified shipments page, stacked action buttons, horizontally scrollable status tabs, and touch targets.
+     - **375x667 Mobile**: Verified reports intelligence hub, 1-column responsive card layout, clean typography wrapping, and contrast.
+  8. **Phase A Historical Note**: Completed initial foundation layout with 47 actual page files (previously reported as 41 due to omitting auth pages and settings grouping).
+- **2026-11-04 (v2.4.1)**: Phase A.1: UI Foundation Acceptance Audit & Route Reconciliation.
+  1. **Audit Objective & Scope Verification**:
+     - Completed comprehensive acceptance audit of the Phase A UI foundation against approved product scope, role boundaries, and marketplace realities before Phase B kickoff.
+     - Strictly audited codebase for fabricated data, operational claims, unapproved workflows, inert/misleading interactive controls, component consistency, and route filesystem accuracy.
+  2. **Exact Route Inventory Reconciliation (Verified 47 Pages, 2 Route Handlers, 1 Proxy)**:
+     - **Authentication Pages (4)**: `/login`, `/register`, `/forgot-password`, `/reset-password`.
+     - **Platform Admin Pages (8)**: `/admin`, `/admin/audit-logs`, `/admin/businesses`, `/admin/businesses/[businessId]` (dynamic), `/admin/jobs`, `/admin/marketplaces`, `/admin/plans`, `/admin/settings`.
+     - **Shared Settings Pages (5)**: `/settings` (redirect helper), `/settings/business`, `/settings/account`, `/settings/billing`, `/settings/billing/history`.
+     - **Business Owner Core Application Pages (30)**:
+       - Overview (1): `/`
+       - Operations (2): `/orders`, `/orders/[orderId]` (dynamic)
+       - Catalog (6): `/products`, `/products/new`, `/products/[productId]` (dynamic), `/products/[productId]/edit` (dynamic), `/inventory`, `/inventory/movements`
+       - Fulfilment (4): `/fulfilment/picklists`, `/fulfilment/picklists/[picklistId]` (dynamic), `/fulfilment/shipments`, `/fulfilment/shipments/[shipmentId]` (dynamic)
+       - After Sales (3): `/returns`, `/returns/[returnId]` (dynamic), `/returns/rto`
+       - Finance (3): `/finance/settlements`, `/finance/settlements/[settlementId]` (dynamic), `/finance/reconciliation`
+       - Insights / Reports (7): `/reports`, `/reports/sales`, `/reports/products`, `/reports/inventory`, `/reports/shipping`, `/reports/returns`, `/reports/profitability`
+       - Integrations (3): `/integrations`, `/integrations/[channel]` (dynamic), `/integrations/sync-history`
+       - Notifications (1): `/notifications`
+     - **Dynamic Routes (9)**: `/orders/[orderId]`, `/products/[productId]`, `/products/[productId]/edit`, `/fulfilment/picklists/[picklistId]`, `/fulfilment/shipments/[shipmentId]`, `/returns/[returnId]`, `/finance/settlements/[settlementId]`, `/integrations/[channel]`, `/admin/businesses/[businessId]`.
+     - **API Route Handlers (2)**: `/auth/callback/route.ts`, `/api/cron/cleanup-rate-limits/route.ts`.
+     - **Middleware / Proxy (1)**: `src/proxy.ts` (enforces session authentication and inactivity timeouts).
+     - **Reconciliation Note**: Resolved prior report discrepancy (v2.4.0 reported "33 pages" for Business Owner and "41 pages" total by omitting the 4 authentication pages and conflating 30 core + 5 settings pages). Actual total is exactly 47 `page.tsx` files.
+  3. **Fabricated Data & Operational Telemetry Corrections**:
+     - `/admin/jobs`: Removed fabricated job runtime metrics (`3 minutes ago`, `1.2s`, `99.4% success`). Replaced status badges with `PENDING` ("Phase 4 Architecture") and last run with "Pending Worker Deployment".
+     - `/admin/marketplaces`: Removed fabricated gateway ping latency (`142 ms`, `186 ms`, `118 ms`) and fake uptime (`99.98%`). Removed invented Meesho REST endpoint (`https://supplier.meesho.com/api/v1`) and unconfirmed API key claims.
+     - `/admin`: Removed fake "Worker Queues: Healthy / Zero backpressure" card; replaced with neutral "Sync & Queue Engine: Planned (Scheduled for Phase 4)".
+     - `/settings/billing` & `/admin/plans`: Neutralized unapproved commercial SaaS pricing (`₹4,999/mo`, `₹1,999/mo`), fake order/SKU quotas (`5,000 Orders`, `10,000 SKUs`), and invented payment instruments (`Razorpay Corporate Mandate`). Standard launch tier designated as unified platform scope.
+     - `/admin/businesses/[businessId]`: Removed hardcoded Growth Tier allocations; normalized to "Standard Launch Scope".
+  4. **Unapproved Workflow & Capability Neutralizations**:
+     - **Meesho API Capabilities**: Neutralized all text implying confirmed direct developer API keys or real-time webhooks for Meesho. Added explicit notices in `/integrations/[channel]` and `/admin/marketplaces` that Meesho integration specifications remain pending official technical confirmation.
+     - **Role Boundary Enforcement**: Removed "Assigned Picker: Unassigned" staff field from `/fulfilment/picklists/[picklistId]`; replaced with single-owner compliant "Batch Status: Pending Allocation" (preserving strict `BUSINESS_OWNER` role boundary without employee picker roles).
+     - **Logistics & Carrier Names**: Neutralized 3rd-party carrier claims (Bluedart, Delhivery, Shadowfax, Xpressbees) in `/orders/[orderId]`, `/fulfilment/shipments`, and `/reports/shipping` in favor of marketplace-integrated logistics (Amazon EasyShip, Flipkart Logistics).
+     - **External Channels**: Confirmed initial marketplace list strictly limited to Amazon, Flipkart, and Meesho (Myntra remains deferred).
+     - **RTO Automation**: Removed unapproved automated IVR and WhatsApp customer re-attempt claims in `/returns/rto`; replaced with customer delivery re-attempt monitoring.
+  5. **Interactive Control Corrections**:
+     - Neutralized all misleading disabled blue action buttons across 11 pages (`/admin/settings`, `/fulfilment/shipments`, `/returns`, `/returns/[returnId]`, `/finance/settlements`, `/finance/reconciliation`, `/integrations/sync-history`, and all 7 `/reports/*` pages). Styled all deferred actions as neutral outline controls explicitly tagged `(Phase 3)` or `(Phase 4)`.
+  6. **Shared Component Consistency**:
+     - Verified consistent adoption of `PageHeader`, `StatCard`, `StatusBadge`, `SearchFilterBar`, `ModulePlaceholderState`, `DetailSection`, `ContentContainer`, `AppShell`, `AppSidebar`, `MobileNavigation`, `AdminShell`, `AdminSidebar`, and `AdminHeader`.
+     - Preserved approved component location: `apps/web/src/components/ui/` and `apps/web/src/components/shared/`.
+  7. **Full Automated Verification Pipeline (All Tests Passed)**:
+     - `npm test`: 91/91 offline unit tests passed (exit code 0).
+     - `npm run typecheck`: 0 TypeScript errors across all 4 workspaces (`@oms/config`, `@oms/database`, `@oms/shared`, `@oms/web`) (exit code 0).
+     - `npm run lint`: 0 ESLint errors across all packages (exit code 0).
+     - `npm run build`: 100% of 47 routes compiled with Turbopack (exit code 0).
+     - `npm run db:validate`: Schema valid 🚀 (exit code 0).
+     - `npm run db:migrate:status`: Database schema is up to date (exit code 0).
+  8. **Phase A Acceptance Status**: **ACCEPTED WITH CORRECTIONS**. The Phase A UI foundation is fully reconciled, clean of fabricated claims, aligned with product scope, and ready for Phase B upon formal approval.
+- **2026-11-05 (v2.5.0)**: Phase C & D: SSSSYBER Design System Replication & Shared Component Transfer.
+  1. **Source Repository & Single Source of Truth**:
+     - Source repository verified: `C:\Users\hp\OneDrive\Desktop\Mohit\ssssyber`.
+     - Destination repository verified: `C:\Users\hp\OneDrive\Desktop\Mohit\oms`.
+     - Visual design completely migrated from the previous Apex Precision design to the exact `ssssyber` visual language, tokens, and reusable component implementations.
+  2. **Transferred Design System & CSS Tokens**:
+     - Global CSS (`apps/web/src/app/globals.css`): Adopted `ssssyber` design tokens:
+       - Primary: Indigo (`#4F46E5` / `hsl(243.4 75.4% 58.6%)`) with hover `bg-indigo-700`.
+       - Sidebar: Deep Navy (`#0F172A` / `hsl(222.2 47.4% 11.2%)`) with crisp section titles and vertical indigo active indicators.
+       - Radii: Standardized on `--radius: 12px`, `--radius-lg: 12px`, `--radius-xl: 16px`, `--radius-2xl: 16px`.
+       - Neutral scales: Tailwind Slate palette (`slate-50` through `slate-950`).
+       - Custom Scrollbars: Transferred `.custom-scrollbar`, `.kanban-scrollbar`, and `.no-scrollbar` utilities.
+  3. **UI Primitives Replaced / Updated (`apps/web/src/components/ui/`)**:
+     - `button.tsx`: Replaced with `ssssyber` variants (`default` indigo-600, `outline` border-slate-200, `destructive` rose-50/rose-600, `secondary`, `ghost`, `link`, `glass`, sizes: `xs`, `sm`, `default`, `lg`, `icon`), preserving Next.js `asChild` Link support.
+     - `input.tsx` & `textarea.tsx`: Replaced with `ssssyber` rounded-xl, slate-200 border, focus:border-indigo-500, numeric input handler support.
+     - `card.tsx`: Replaced with `ssssyber` rounded-xl, ring-1 ring-foreground/10 card.
+     - `badge.tsx`: Replaced with `ssssyber` rounded-4xl pill badges (`primary`, `success`, `warning`, `info`, `destructive`).
+     - `dialog.tsx`, `dropdown-menu.tsx`, `select.tsx`, `popover.tsx`, `tooltip.tsx`: Replaced with `ssssyber` rounded-2xl, white/95 backdrop-blur-md, slate-200/90 border, shadow-xl.
+     - `table.tsx`: Added standard Base UI table primitives (`bg-slate-50/75` header, `hover:bg-slate-50/70` row hover).
+     - `tabs.tsx`: Replaced with `ssssyber` rounded-xl slate-100 container and rounded-lg active tab indicator.
+     - `checkbox.tsx`, `switch.tsx`, `radio-group.tsx`, `pagination.tsx`, `breadcrumb.tsx`, `skeleton.tsx`, `separator.tsx`, `avatar.tsx`: Replaced with exact `ssssyber` styling.
+  4. **Shared Components Replaced / Updated (`apps/web/src/components/shared/`)**:
+     - `PageHeader.tsx`: Exactly reproduced `ssssyber` hero card (`bg-white border border-slate-200/80 rounded-2xl shadow-xs relative overflow-hidden p-3.5 sm:p-6` with top-right indigo gradient, integrated breadcrumbs with Home icon, bold text, and primary/secondary button groups).
+     - `StatCard.tsx`: Exactly reproduced `ssssyber` KPI card (`group relative flex flex-col justify-between p-3.5 sm:p-4 bg-white rounded-2xl border border-slate-200/80 shadow-2xs hover:border-indigo-400 hover:-translate-y-0.5 overflow-hidden` with top gradient line, rounded-lg indigo icon container, and monospace metric numbers).
+     - `StatusBadge.tsx`: Replicated `ssssyber` pill badges with Lucide status icons.
+     - `DataTable.tsx`: Replicated `ssssyber` table wrapper (`rounded-2xl border border-slate-200/90 bg-white shadow-xs overflow-hidden` with slate-50/75 header and rounded pagination).
+     - `EmptyState.tsx`: Replicated `ssssyber` empty state (`rounded-xl border border-dashed border-slate-200 bg-white p-8 text-center`).
+     - `SearchFilterBar.tsx`: Replicated `ssssyber` search container (`p-3 bg-white border border-slate-200/80 rounded-2xl shadow-xs`).
+     - `DetailSection.tsx` & `ModulePlaceholderState.tsx`: Replicated `ssssyber` cards and action buttons.
+  5. **Layout & Application Shell (`apps/web/src/components/layout/` & `admin/`)**:
+     - `AppSidebar.tsx`: Deep Navy `#0F172A` sidebar with indigo brand icon, section labels, active item highlight with left vertical indicator, and collapsible toggle.
+     - `AppHeader.tsx`: Clean topbar with `Surat Merchant Hub (Active)` context pill, search trigger, notification bell, user avatar.
+     - `AppShell.tsx`: Container with `overflow-x-clip` and `max-w-[1550px]` responsive bounds.
+     - `MobileNavigation.tsx`: Mobile drawer + bottom navigation bar with indigo active states.
+     - `AdminSidebar.tsx`, `AdminHeader.tsx`, `AdminShell.tsx`: Adapted Platform Admin layout with Purple accents (`bg-purple-600`, `text-purple-400`).
+     - `AuthLayout.tsx` and auth pages (`/login`, `/register`, `/forgot-password`, `/reset-password`): Rich slate-950/indigo-950 gradient background, centered rounded-3xl white card, indigo CTA button.
+  6. **Application-Wide Propagation (47 Routes)**:
+     - All 47 pages across Overview, Operations, Catalog, Fulfilment, After Sales, Finance, Insights, Integrations, Settings, and Platform Admin inherit the exact `ssssyber` design tokens through the shared component layer.
+  7. **Preservation of OMS Backend & Security**:
+     - Zero backend modifications: Supabase Auth, HMAC cookie session security, rolling 7-day inactivity verification, rate limiting, tenant isolation, server actions, and Prisma PostgreSQL schema preserved 100%.
+     - Zero npm dependencies added: Pure visual styling adaptation using existing Next.js 16, Tailwind CSS v4, and `@base-ui/react` primitives.
+  8. **Verification Pipeline**:
+     - `npm run typecheck`: 0 TypeScript errors across all 4 workspaces (exit code 0).
+     - `npm run lint`: 0 ESLint errors across all packages (exit code 0).
+     - `npm test`: 91/91 offline unit tests passed (exit code 0).
+     - `npm run build`: 100% of 47 routes compiled and rendered with Turbopack (exit code 0).
+     - `npm run db:validate`: Schema valid 🚀 (exit code 0).
+     - `npm run db:migrate:status`: Database schema is up to date (exit code 0).
+     - Browser & Viewport Verification: Zero horizontal document overflow verified across all 8 required viewports (320px, 375px, 425px, 768px, 1024px, 1280px, 1440px, 1920px).
+
+- **2026-11-05 (v2.5.1)**: Narrow Visual-Parity & Evidence-Based Remediation Pass (SSSSYBER Audit Follow-Up).
+  1. **Objective & Audit Scope**:
+     - Implemented narrow, evidence-based remediation based on findings in the *SSSSYBER UI Replication: Read-Only Visual Parity & Regression Audit Report (2026-11-05)* (Conditionally Accepted).
+     - Strictly a focused correction pass, not a redesign. Preserved all backend authentication, session security, tenant isolation, Prisma PostgreSQL database schema, Next.js proxy, and Turborepo monorepo architecture.
+  2. **Exact Files Changed & Corrections Implemented**:
+     - `apps/web/src/app/page.tsx`:
+       - **Hero Badge**: Replaced misleading `Live Operations` and pulsing green animation with neutral source-aligned `<span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">Executive Command Center</span>`. Updated `h1` to `Operations Overview` to maintain clean visual hierarchy without duplicate headings.
+       - **Inventory StatCard**: Replaced misleading `change="Live Sync"` and `trend="up"` with neutral label `change="Inventory Overview"`, `trend="neutral"`, and `description="Unified stock balance across SKUs"`, accurately reflecting un-synced zero stockout metrics without claiming real-time synchronization.
+       - **Meesho Card Badge**: Replaced unverified `Supplier API` badge on Meesho integration card with truthful `Phase 3 Scope` badge.
+     - `apps/web/src/components/layout/AppHeader.tsx`:
+       - **Dynamic Workspace / Safe Fallback**: Removed hardcoded fictitious identity `"Surat Merchant Hub"`. Added optional `workspaceName?: string` to `AppHeaderProps` and rendered `{workspaceName || "Merchant Workspace"}` with neutral `Active` pill. Handled under explicit Stop Condition: preserved client/server boundary without inventing duplicate APIs, session lookups, or context providers.
+     - `apps/web/src/app/integrations/page.tsx`:
+       - **Shared Button API & Indigo Tokens**: Removed legacy `bg-blue-600 hover:bg-blue-700 text-white` override on `<Button size="sm" className="w-full" asChild>` to use default Indigo variant. Replaced feature checkmark `text-blue-600` with `text-indigo-600`.
+       - **Meesho Wording & API Distinction**: Updated Meesho channel description to `Meesho Integration (Phase 3)` and added explicit channel `apiLabel` distinguishing Amazon/Flipkart (`Official Partner API`) from Meesho (`Phase 3 Scope`).
+       - **Card & Banner Radii**: Upgraded marketplace cards and Security & Token Vault Guarantee banner from `rounded-lg` to `rounded-2xl` (`border-slate-200/80` and `bg-slate-900`) and shield icon container to `rounded-xl bg-indigo-600`.
+     - `apps/web/src/app/reports/page.tsx`:
+       - **Indigo Design System Alignment**: Replaced legacy `hover:border-blue-400` with `hover:border-indigo-400`, card text hover `group-hover:text-blue-600` with `group-hover:text-indigo-600`, link text `text-blue-600` with `text-indigo-600`, and Sales Performance category color from `text-blue-600 bg-blue-50 border-blue-200` to `text-indigo-600 bg-indigo-50 border-indigo-200`.
+       - **Card Radii**: Upgraded analytics category cards from `rounded-lg` to `rounded-2xl border-slate-200/80`.
+     - `apps/web/src/app/orders/page.tsx`, `apps/web/src/app/products/page.tsx`, `apps/web/src/app/inventory/page.tsx`:
+       - **Card Radii Consistency**: Upgraded informative bottom architecture cards from `rounded-lg border-border bg-card` to `rounded-2xl border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs` for full application-wide card hierarchy consistency.
+  3. **Findings Investigated & Intentionally Left Unchanged**:
+     - **Button `asChild` Ref Forwarding (`apps/web/src/components/ui/button.tsx`)**: Investigated `React.cloneElement` in `asChild` branch. Grep search confirmed zero callers in OMS pass `ref` to `<Button>` or `<Button asChild>`. Standard Next.js `<Link>` usage within `<Button asChild>` only requires prop and className merging. Introducing ref merging or `@radix-ui/react-slot` without caller demand would risk breaking changes. Documented as non-blocking technical debt.
+  4. **Status Categorization**:
+     - **Corrections Implemented & Browser-Verified**:
+       - Dashboard hero badge (`Executive Command Center`, no pulsing dot) verified.
+       - Dashboard inventory card (`Inventory Overview`, neutral trend) verified.
+       - AppHeader workspace label (`Merchant Workspace`, `Active`) verified.
+       - Integrations page Indigo button, `rounded-2xl` cards, `rounded-2xl` security banner, and Meesho `Phase 3 Scope` verified.
+       - Reports page Indigo theme, `rounded-2xl` cards, and `hover:border-indigo-400` verified.
+       - Responsive layout across 320px, 375px, 768px, and 1440px verified with zero horizontal overflow.
+     - **Corrections Implemented but Not Fully Browser-Verified**: None (all touched pages were verified in automated browser subagent).
+     - **Findings Investigated & Intentionally Left Unchanged**: Button `asChild` ref forwarding (no callers depend on ref, kept safe and minimal).
+     - **Findings Blocked by Missing Safe Data or Architectural Support**: Server-authenticated dynamic workspace name in `AppHeader` (Stop condition applied: client component cannot perform server session lookup without new context or API, so safe fallback `"Merchant Workspace"` was implemented).
+  5. **Verification Pipeline Execution Results**:
+     - `npm run typecheck`: 0 TypeScript errors across monorepo packages (exit code 0).
+     - `npm run lint`: 0 ESLint errors across packages (exit code 0).
+     - `npm test`: 91/91 offline unit tests passed (exit code 0).
+     - `npm run build`: 100% of 47 routes compiled and generated with Turbopack (exit code 0 in 25.8s).
+     - `npm run db:validate`: Schema valid 🚀 (exit code 0).
+     - Automated Browser Verification: Recorded WebP session and captured screenshots at 320px, 375px, 768px, and 1440px across dashboard, integrations, and reports.
+
+- **2026-11-05 (v2.5.2)**: Final Meesho Accuracy, Responsive Verification & Remediation Closure.
+  1. **Objective & Final Closure Scope**:
+     - Completed the remaining findings from the read-only implementation review of the visual-parity remediation.
+     - Finalized Meesho roadmap wording, connection status, and action buttons to strictly reflect unverified API status without claiming live operational capabilities.
+     - Neutralized dashboard inventory KPI description from "Unified stock balance across SKUs" to "Inventory metrics overview" to prevent implying live unified stock aggregation on a static initial dashboard.
+     - Corrected master-context document header version metadata to `2.5.2` and removed trailing whitespace.
+     - Conducted responsive browser verification across all 6 core pages at 320px, 375px, 768px, and 1440px viewports.
+  2. **Exact Files Changed & Corrections Implemented**:
+     - `apps/web/src/app/page.tsx`:
+       - **Meesho Description & Action**: Replaced unverified operational claims ("COD customer verification", "High-RTO reverse logistics tracking") with truthful neutral statement: `Meesho integration is planned for a future development phase. Official technical integration availability is pending confirmation.`. Updated action button from `Configure Meesho` to `View Details`.
+       - **Inventory Card Description**: Updated StatCard description from `Unified stock balance across SKUs` to `Inventory metrics overview`.
+     - `apps/web/src/app/integrations/page.tsx`:
+       - **Meesho Description & Feature List**: Replaced specific operational capability claims ("Fast Order Pull", "Inventory Reservation", "Label Downloading", "Reverse QC Ingestion") with planned roadmap status items: `["Planned Initial Marketplace Scope", "Technical Architecture Under Review", "Official Developer API Pending"]`.
+       - **Status & Action Button**: Changed Meesho display status badge from `Ready to Connect` to `Planned`. Replaced primary `Configure Account` button with neutral outline `View Details` button linking to `/integrations/meesho`.
+     - `apps/web/src/app/integrations/[channel]/page.tsx`:
+       - **Meesho Channel Detail Page**: Updated PageHeader description to note that technical integration specifications and protocols will be enabled upon Phase 3 rollout; changed status badge to `Planned (Phase 3)` and subtitle to `Planned Initial Marketplace Scope • Technical Confirmation Pending`; adjusted rate limiter description to refer to planned marketplace API throttling quotas.
+     - `apps/web/src/components/layout/AppHeader.tsx`:
+       - **Notification Popover**: Replaced misleading text claiming "Amazon, Flipkart, and Meesho connectors synced" with neutral "Initial scope: Amazon, Flipkart, and Meesho." and "Setup Ready".
+     - `PROJECT_MASTER_CONTEXT.md`:
+       - Synchronized header metadata version to `2.5.2` and eliminated trailing whitespace on header lines. Appended `v2.5.2` changelog entry.
+  3. **Preservation of Security & Backend Boundaries**:
+     - Monorepo structure, Prisma schema, PostgreSQL migrations, Supabase SSR authentication, HMAC inactivity session security, and Next.js proxy middleware remained completely untouched.
+  4. **Verification Pipeline Execution Results**:
+     - `npm run typecheck`: 0 TypeScript errors across all workspaces (exit code 0).
+     - `npm run lint`: 0 ESLint errors across all workspaces (exit code 0).
+     - `npm test`: 91/91 offline unit tests passed (exit code 0).
+     - `npm run build`: 100% of 47 routes compiled and rendered with Turbopack (exit code 0).
+     - `git diff --check`: Confirmed zero syntax, merge conflict, or newly introduced whitespace errors.
+     - Full 6-page responsive browser audit completed across 320px, 375px, 768px, and 1440px.
+
+- **2026-12-01 (v2.6.0)**: Phase 3.1 Approved Market Research, Domain Specification & Domain Freeze.
+  1. **Domain Freeze Approval**: Recorded Product Owner approval (2026-12-01) of `docs/PHASE_3_1_OMS_RND_AND_DOMAIN_SPECIFICATION.md` and declared the Phase 3.1 domain officially **FROZEN**.
+  2. **Recorded Deliverables**: Added top-level section `Phase 3.1 — Approved Market Research, Domain Specification & Domain Freeze` covering all 4 approved Product Owner decisions, the 26-entity domain model and tenant-isolation breakdown (18 MVP, 4 Phase 3.5, 4 Phase 3.6; 25 required `workspaceId`, 1 nullable `WebhookEvent`), summaries and cross-references for critical frozen invariants (§5–§16), the Phase 3.2–3.7 roadmap (not started), and explicitly unverified external API items.
+  3. **Safety & Baseline Preservation**: Updated only `PROJECT_MASTER_CONTEXT.md`; Phase 3.1 spec, Prisma schema, migrations, application code, `.env`, dependencies, and database remained completely untouched, and Phase 3.2 has not begun.
+  4. **Final Cross-Section Consistency Corrections (within v2.6.0)**: Updated §14 (Phase 6 expansion criteria), §18 (`Redis Infrastructure` deferred status without provider selection), and §19 (Amazon/Flipkart PostgreSQL-backed job and secured-cron alignment; Meesho manual CSV/XLSX interim workflow and **UNVERIFIED** API/webhook status alongside prior §1/§6/§9/§10.2/§13 alignments), keeping version at v2.6.0 dated 2026-12-01.
+
+- **2026-12-01 (v2.7.0)**: ADR-007 Approved & Phase 3.2 Final Planning Refinement.
+  1. **ADR-007 Formal Approval**: Recorded Product Owner approval (`2026-12-01`) of **ADR-007 Option 1** (Shared PostgreSQL schema, server-derived `TenantContext`, workspace-scoped repositories/services, composite FKs `(workspaceId, parentId)`, explicit semantic/`OFK+APP` validation, PgBouncer transaction pooling `6543` preserved, and no PostgreSQL RLS in MVP).
+  2. **Phase 3.2 Planning Blueprint**: Created supporting document `docs/PHASE_3_2_IMPLEMENTATION_PLAN.md` (`PLANNING REFINED — IMPLEMENTATION NOT STARTED`) detailing the complete 18-entity relationship-integrity matrix, confirmed safety-stock `internalReservableQty` rule (`§5.1`, `§6`), strict outside-transaction idempotency pattern, `TenantContext` vs `PlatformAdminContext` boundaries, `@oms/database`/`@oms/shared` tooling & `Prisma.Decimal` / retry policies, 7-batch roadmap, migration ownership, and consolidated acceptance matrix.
+  3. **Phase Boundaries Preserved**: Kept Phase 3.1 marked **FROZEN** and Phase 3.2 marked **NOT IMPLEMENTED**; zero schema, migration, code, environment, dependency, or database modifications occurred.
+- **2026-12-01 (v2.7.1)**: Phase 3.2 Planning Document Final Corrections synced across `PROJECT_MASTER_CONTEXT.md` and `docs/PHASE_3_2_IMPLEMENTATION_PLAN.md`:
+  1. **Stale `packages/validation` References Resolved**: Corrected §10.1 and §13 so the monorepo package list and directory tree reflect only existing packages (`apps/web`, `apps/worker`, `packages/database`, `packages/shared`, `packages/config`), keeping `packages/shared` as the authoritative home for shared Yup validation schemas, types, and constants (no files moved or new package created).
+  2. **Target-Aware Transactional Idempotency**: Clarified that Phase 3.2 separates the shared `$transaction`/rollback/`P2002` runner from entity-specific typed resolvers (`AuditLog` via `AuditLog`; `ShipmentDispatchItem`, `InventoryMovement`, `InventoryReservation`, and `MarketplaceSyncJob` via their own typed lookup paths) with target verification, workspace/identity/payload equivalence outside rolled-back transactions, and zero SQL inside `25P02`.
+  3. **Module-Private Runtime Context Provenance**: Clarified that TypeScript types and `Object.freeze()` alone are insufficient at runtime; `TenantContext` and `PlatformAdminContext` require unexported/module-private runtime capability enforcement (`WeakSet` or closure-protected symbol inside trusted server construction paths only) so services reject forged or lookalike plain objects.
+  4. **Accurate Retry Jitter Naming**: Renamed `withSerializableRetry` delay strategy (`25–50ms`, then `50–75ms`, max `3` attempts, `P2034`/`40001`/`40P01`) from "full jitter" to **bounded/equal-style jitter**; kept Phase 3.1 **FROZEN** and Phase 3.2 **NOT IMPLEMENTED**.

@@ -9,20 +9,27 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { Badge } from "@/components/ui/badge";
 import {
   LayoutDashboard,
   ShoppingCart,
   Package,
   Layers,
+  ArrowLeftRight,
+  ClipboardList,
   Truck,
   RotateCcw,
+  Undo2,
   Receipt,
+  Scale,
   BarChart3,
-  Bell,
-  Settings,
-  User,
   Store,
+  History,
+  Bell,
+  Building2,
+  User,
+  CreditCard,
+  Menu,
+  Plus,
   type LucideIcon,
 } from "lucide-react";
 import { WorkspaceMenu } from "./WorkspaceMenu";
@@ -36,8 +43,6 @@ interface MobileNavItem {
   title: string;
   href: string;
   icon: LucideIcon;
-  badge?: string;
-  disabled?: boolean;
 }
 
 interface MobileSection {
@@ -47,39 +52,66 @@ interface MobileSection {
 
 const MOBILE_SECTIONS: MobileSection[] = [
   {
-    title: "Main",
+    title: "Overview",
     items: [
-      { title: "Overview", href: "/", icon: LayoutDashboard },
-      { title: "Orders", href: "/orders", icon: ShoppingCart, badge: "Phase 7", disabled: true },
-    ],
-  },
-  {
-    title: "Inventory & Products",
-    items: [
-      { title: "Products", href: "/products", icon: Package, badge: "Phase 5", disabled: true },
-      { title: "Inventory", href: "/inventory", icon: Layers, badge: "Phase 8", disabled: true },
+      { title: "Dashboard", href: "/", icon: LayoutDashboard },
     ],
   },
   {
     title: "Operations",
     items: [
-      { title: "Shipping & Fulfilment", href: "/shipping", icon: Truck, badge: "Phase 9", disabled: true },
-      { title: "Returns & RTO", href: "/returns", icon: RotateCcw, badge: "Phase 10", disabled: true },
+      { title: "Orders", href: "/orders", icon: ShoppingCart },
     ],
   },
   {
-    title: "Finance & Insights",
+    title: "Catalog",
     items: [
-      { title: "Settlements", href: "/settlements", icon: Receipt, badge: "Phase 11", disabled: true },
-      { title: "Reports & Analytics", href: "/reports", icon: BarChart3, badge: "Phase 12", disabled: true },
+      { title: "Products", href: "/products", icon: Package },
+      { title: "Inventory", href: "/inventory", icon: Layers },
+      { title: "Stock Movements", href: "/inventory/movements", icon: ArrowLeftRight },
     ],
   },
   {
-    title: "Workspace",
+    title: "Fulfilment",
     items: [
-      { title: "Notifications", href: "/notifications", icon: Bell, disabled: true },
-      { title: "Business Settings", href: "/settings/business", icon: Settings },
+      { title: "Picklists", href: "/fulfilment/picklists", icon: ClipboardList },
+      { title: "Shipments", href: "/fulfilment/shipments", icon: Truck },
+    ],
+  },
+  {
+    title: "After Sales",
+    items: [
+      { title: "Returns", href: "/returns", icon: RotateCcw },
+      { title: "RTO Management", href: "/returns/rto", icon: Undo2 },
+    ],
+  },
+  {
+    title: "Finance",
+    items: [
+      { title: "Settlements", href: "/finance/settlements", icon: Receipt },
+      { title: "Reconciliation", href: "/finance/reconciliation", icon: Scale },
+    ],
+  },
+  {
+    title: "Insights",
+    items: [
+      { title: "Reports & Analytics", href: "/reports", icon: BarChart3 },
+    ],
+  },
+  {
+    title: "Integrations",
+    items: [
+      { title: "Marketplace Connections", href: "/integrations", icon: Store },
+      { title: "Sync History", href: "/integrations/sync-history", icon: History },
+    ],
+  },
+  {
+    title: "Workspace Settings",
+    items: [
+      { title: "Notifications", href: "/notifications", icon: Bell },
+      { title: "Business Profile", href: "/settings/business", icon: Building2 },
       { title: "Account Settings", href: "/settings/account", icon: User },
+      { title: "Subscription & Billing", href: "/settings/billing", icon: CreditCard },
     ],
   },
 ];
@@ -87,98 +119,160 @@ const MOBILE_SECTIONS: MobileSection[] = [
 export function MobileNavigation({ open, onOpenChange }: MobileNavigationProps) {
   const pathname = usePathname();
 
+  const checkIsActive = (href: string) => {
+    if (href === "/") return pathname === "/";
+    if (pathname === href) return true;
+    if (pathname.startsWith(href + "/")) {
+      const allHrefs = MOBILE_SECTIONS.flatMap((s) => s.items.map((i) => i.href));
+      const hasMoreSpecific = allHrefs.some(
+        (otherHref) =>
+          otherHref !== href &&
+          otherHref.startsWith(href) &&
+          (pathname === otherHref || pathname.startsWith(otherHref + "/"))
+      );
+      return !hasMoreSpecific;
+    }
+    return false;
+  };
+
+  const bottomNavItems = [
+    { label: "Dashboard", href: "/", icon: LayoutDashboard },
+    { label: "Orders", href: "/orders", icon: ShoppingCart },
+    {
+      label: "New",
+      href: "/products/new",
+      icon: Plus,
+      isCreate: true,
+    },
+    { label: "Inventory", href: "/inventory", icon: Layers },
+    {
+      label: "More",
+      icon: Menu,
+      onClick: () => onOpenChange(true),
+    },
+  ];
+
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="left" className="w-72 p-0 flex flex-col bg-sidebar text-sidebar-foreground border-r border-sidebar-border/80">
-        <SheetHeader className="p-4 border-b border-sidebar-border/80 text-left">
-          <SheetTitle className="flex items-center gap-2.5">
-            <div className="flex size-8.5 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-blue-700 text-white font-bold shadow-md shadow-blue-900/30">
-              <Store className="size-4.5" />
-            </div>
-            <div className="flex flex-col min-w-0">
-              <span className="text-sm font-bold tracking-tight text-white leading-none">
-                OMS Platform
-              </span>
-              <span className="text-[10px] text-slate-400 font-medium mt-1 uppercase tracking-wider">
-                Multi-Tenant SaaS
-              </span>
-            </div>
-          </SheetTitle>
-        </SheetHeader>
+    <>
+      {/* 1. Mobile Drawer (Slide-in Menu) */}
+      <Sheet open={open} onOpenChange={onOpenChange}>
+        <SheetContent
+          side="left"
+          className="w-72 p-0 flex flex-col bg-sidebar text-sidebar-foreground border-r border-sidebar-border/30"
+        >
+          <SheetHeader className="p-4 border-b border-sidebar-border/30 text-left">
+            <SheetTitle className="flex items-center gap-2.5">
+              <div className="flex size-9 items-center justify-center rounded-lg bg-indigo-600 text-white font-black shadow-xs">
+                <Store className="size-5" />
+              </div>
+              <div className="flex flex-col min-w-0">
+                <span className="text-sm font-black tracking-tight text-white leading-tight">
+                  OMS Platform
+                </span>
+                <span className="text-[10px] text-slate-400 font-medium mt-0.5 uppercase tracking-wider">
+                  Order Management
+                </span>
+              </div>
+            </SheetTitle>
+          </SheetHeader>
 
-        <div className="p-3 border-b border-sidebar-border/80">
-          <WorkspaceMenu />
-        </div>
+          <div className="p-3 border-b border-sidebar-border/30">
+            <WorkspaceMenu />
+          </div>
 
-        <div className="flex-1 overflow-y-auto p-3 space-y-5 custom-scrollbar">
-          {MOBILE_SECTIONS.map((section) => (
-            <div key={section.title} className="space-y-1">
-              <h3 className="px-2 text-[10px] font-bold text-slate-500 uppercase tracking-widest">
-                {section.title}
-              </h3>
-              <nav className="space-y-0.5">
-                {section.items.map((item) => {
-                  const isActive = pathname === item.href;
-                  const Icon = item.icon;
+          <div className="flex-1 overflow-y-auto p-3 space-y-4 custom-scrollbar">
+            {MOBILE_SECTIONS.map((section) => (
+              <div key={section.title} className="space-y-1">
+                <h3 className="px-3 text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                  {section.title}
+                </h3>
+                <nav className="space-y-0.5">
+                  {section.items.map((item) => {
+                    const isActive = checkIsActive(item.href);
+                    const Icon = item.icon;
 
-                  if (item.disabled) {
                     return (
-                      <div
+                      <Link
                         key={item.title}
-                        className="flex w-full items-center gap-2.5 font-medium text-xs rounded-xl h-9 px-2.5 text-slate-400 opacity-40 cursor-not-allowed select-none"
-                      >
-                        <Icon className="size-4 shrink-0" />
-                        <span className="truncate flex-1 text-left">{item.title}</span>
-                        {item.badge && (
-                          <Badge variant="secondary" className="text-[9px] px-1.5 py-0 h-4 font-normal bg-white/10 text-slate-300 border-0">
-                            {item.badge}
-                          </Badge>
-                        )}
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <Link
-                      key={item.title}
-                      href={item.href}
-                      onClick={() => onOpenChange(false)}
-                      className={cn(
-                        "group relative flex w-full items-center gap-2.5 font-medium text-xs rounded-xl h-9 px-2.5 transition-colors cursor-pointer",
-                        isActive
-                          ? "bg-blue-600/15 text-white font-semibold"
-                          : "text-slate-400 hover:text-white hover:bg-white/7"
-                      )}
-                    >
-                      {isActive && (
-                        <span
-                          className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-md bg-blue-500"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <Icon
+                        href={item.href}
+                        onClick={() => onOpenChange(false)}
                         className={cn(
-                          "size-4 shrink-0 transition-colors",
-                          isActive ? "text-blue-400" : "text-slate-400 group-hover:text-slate-200"
+                          "group relative flex w-full items-center gap-3 font-medium text-sm rounded-lg h-9 px-3 transition-colors cursor-pointer",
+                          isActive
+                            ? "bg-indigo-600/15 text-white font-semibold"
+                            : "text-slate-400 hover:text-white hover:bg-sidebar-accent/50"
                         )}
-                      />
-                      <span className="truncate flex-1 text-left">{item.title}</span>
-                      {item.badge && (
-                        <Badge
-                          variant="secondary"
-                          className="ml-auto text-[9px] px-1.5 py-0 h-4 font-normal bg-white/10 text-slate-300 border-0"
-                        >
-                          {item.badge}
-                        </Badge>
-                      )}
-                    </Link>
-                  );
-                })}
-              </nav>
-            </div>
-          ))}
-        </div>
-      </SheetContent>
-    </Sheet>
+                      >
+                        {isActive && (
+                          <span
+                            className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-md bg-indigo-500"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <Icon
+                          className={cn(
+                            "size-4 shrink-0 transition-colors",
+                            isActive ? "text-indigo-400" : "text-slate-400 group-hover:text-white"
+                          )}
+                        />
+                        <span className="truncate flex-1 text-left">{item.title}</span>
+                      </Link>
+                    );
+                  })}
+                </nav>
+              </div>
+            ))}
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      {/* 2. Mobile Fixed Bottom Navigation Bar from ssssyber */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 flex h-16 items-center justify-around border-t border-border bg-white/95 px-2 backdrop-blur-md select-none">
+        {bottomNavItems.map((item, idx) => {
+          const Icon = item.icon;
+          const isActive = item.href ? (item.href === "/" ? pathname === "/" : pathname.startsWith(item.href)) : false;
+
+          if (item.isCreate) {
+            return (
+              <Link
+                key={idx}
+                href={item.href || "/products/new"}
+                className="flex -mt-6 h-12 w-12 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg ring-4 ring-white hover:bg-indigo-700 transition-all cursor-pointer"
+                aria-label="Create item"
+              >
+                <Icon className="h-6 w-6 stroke-[2.5]" />
+              </Link>
+            );
+          }
+
+          if (item.onClick) {
+            return (
+              <button
+                key={idx}
+                onClick={item.onClick}
+                className="flex flex-1 flex-col items-center justify-center py-1 text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
+              >
+                <Icon className="h-5 w-5" />
+                <span className="text-[10px] font-medium mt-1">{item.label}</span>
+              </button>
+            );
+          }
+
+          return (
+            <Link
+              key={idx}
+              href={item.href || "#"}
+              className={cn(
+                "flex flex-1 flex-col items-center justify-center py-1 transition-colors",
+                isActive ? "text-indigo-600 font-semibold" : "text-slate-500 hover:text-slate-900"
+              )}
+            >
+              <Icon className="h-5 w-5" />
+              <span className="text-[10px] font-medium mt-1">{item.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+    </>
   );
 }

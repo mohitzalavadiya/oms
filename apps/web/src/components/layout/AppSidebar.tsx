@@ -9,73 +9,52 @@ import {
   ShoppingCart,
   Package,
   Layers,
+  ArrowLeftRight,
+  ClipboardList,
   Truck,
   RotateCcw,
+  Undo2,
   Receipt,
+  Scale,
   BarChart3,
+  Store,
+  History,
   Bell,
-  Settings,
+  Building2,
   User,
+  CreditCard,
   PanelLeftClose,
   PanelLeft,
-  Store,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import {
   Tooltip,
   TooltipContent,
+  TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { WorkspaceMenu } from "./WorkspaceMenu";
 
-interface NavItem {
+export interface NavItem {
   title: string;
   href: string;
   icon: React.ComponentType<{ className?: string }>;
   badge?: string;
-  disabled?: boolean;
 }
 
-interface NavSection {
+export interface NavSection {
   title: string;
   items: NavItem[];
 }
 
-const NAVIGATION_SECTIONS: NavSection[] = [
+export const NAVIGATION_SECTIONS: NavSection[] = [
   {
-    title: "Main",
+    title: "Overview",
     items: [
       {
-        title: "Overview",
+        title: "Dashboard",
         href: "/",
         icon: LayoutDashboard,
-      },
-      {
-        title: "Orders",
-        href: "/orders",
-        icon: ShoppingCart,
-        badge: "Phase 7",
-        disabled: true,
-      },
-    ],
-  },
-  {
-    title: "Inventory & Products",
-    items: [
-      {
-        title: "Products",
-        href: "/products",
-        icon: Package,
-        badge: "Phase 5",
-        disabled: true,
-      },
-      {
-        title: "Inventory",
-        href: "/inventory",
-        icon: Layers,
-        badge: "Phase 8",
-        disabled: true,
       },
     ],
   },
@@ -83,58 +62,124 @@ const NAVIGATION_SECTIONS: NavSection[] = [
     title: "Operations",
     items: [
       {
-        title: "Shipping & Fulfilment",
-        href: "/shipping",
-        icon: Truck,
-        badge: "Phase 9",
-        disabled: true,
-      },
-      {
-        title: "Returns & RTO",
-        href: "/returns",
-        icon: RotateCcw,
-        badge: "Phase 10",
-        disabled: true,
+        title: "Orders",
+        href: "/orders",
+        icon: ShoppingCart,
       },
     ],
   },
   {
-    title: "Finance & Insights",
+    title: "Catalog",
+    items: [
+      {
+        title: "Products",
+        href: "/products",
+        icon: Package,
+      },
+      {
+        title: "Inventory",
+        href: "/inventory",
+        icon: Layers,
+      },
+      {
+        title: "Stock Movements",
+        href: "/inventory/movements",
+        icon: ArrowLeftRight,
+      },
+    ],
+  },
+  {
+    title: "Fulfilment",
+    items: [
+      {
+        title: "Picklists",
+        href: "/fulfilment/picklists",
+        icon: ClipboardList,
+      },
+      {
+        title: "Shipments",
+        href: "/fulfilment/shipments",
+        icon: Truck,
+      },
+    ],
+  },
+  {
+    title: "After Sales",
+    items: [
+      {
+        title: "Returns",
+        href: "/returns",
+        icon: RotateCcw,
+      },
+      {
+        title: "RTO Management",
+        href: "/returns/rto",
+        icon: Undo2,
+      },
+    ],
+  },
+  {
+    title: "Finance",
     items: [
       {
         title: "Settlements",
-        href: "/settlements",
+        href: "/finance/settlements",
         icon: Receipt,
-        badge: "Phase 11",
-        disabled: true,
       },
+      {
+        title: "Reconciliation",
+        href: "/finance/reconciliation",
+        icon: Scale,
+      },
+    ],
+  },
+  {
+    title: "Insights",
+    items: [
       {
         title: "Reports & Analytics",
         href: "/reports",
         icon: BarChart3,
-        badge: "Phase 12",
-        disabled: true,
       },
     ],
   },
   {
-    title: "Workspace",
+    title: "Integrations",
+    items: [
+      {
+        title: "Marketplace Connections",
+        href: "/integrations",
+        icon: Store,
+      },
+      {
+        title: "Sync History",
+        href: "/integrations/sync-history",
+        icon: History,
+      },
+    ],
+  },
+  {
+    title: "Workspace Settings",
     items: [
       {
         title: "Notifications",
         href: "/notifications",
         icon: Bell,
-        disabled: true,
       },
       {
-        title: "Business Settings",
+        title: "Business Profile",
         href: "/settings/business",
-        icon: Settings,
+        icon: Building2,
       },
       {
         title: "Account Settings",
         href: "/settings/account",
         icon: User,
+      },
+      {
+        title: "Subscription & Billing",
+        href: "/settings/billing",
+        icon: CreditCard,
       },
     ],
   },
@@ -153,161 +198,173 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const pathname = usePathname();
 
+  // Helper to determine if a route is active
+  const checkIsActive = (href: string) => {
+    if (href === "/") {
+      return pathname === "/";
+    }
+    if (pathname === href) {
+      return true;
+    }
+    // Check if subpath, unless a more specific sibling route in navigation matches
+    if (pathname.startsWith(href + "/")) {
+      const allHrefs = NAVIGATION_SECTIONS.flatMap((s) => s.items.map((i) => i.href));
+      const hasMoreSpecific = allHrefs.some(
+        (otherHref) =>
+          otherHref !== href &&
+          otherHref.startsWith(href) &&
+          (pathname === otherHref || pathname.startsWith(otherHref + "/"))
+      );
+      return !hasMoreSpecific;
+    }
+    return false;
+  };
+
   return (
-    <aside
-      className={cn(
-        "flex flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-all duration-300 ease-in-out select-none",
-        collapsed ? "w-16" : "w-64",
-        className
-      )}
-      aria-label="Application Sidebar"
-    >
-      {/* Branding Header */}
-      <div className="flex h-16 items-center justify-between border-b border-sidebar-border px-3.5">
-        <Link
-          href="/"
-          className={cn(
-            "flex items-center gap-2.5 font-semibold transition-opacity hover:opacity-95 overflow-hidden",
-            collapsed && "justify-center w-full"
-          )}
-        >
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-blue-700 text-white font-bold shadow-md shadow-blue-900/30">
-            <Store className="size-5" />
-          </div>
-          {!collapsed && (
-            <div className="flex flex-col min-w-0">
-              <span className="text-sm font-bold tracking-tight text-white leading-none">
-                OMS Platform
-              </span>
-              <span className="text-[10px] text-slate-400 font-medium mt-1 uppercase tracking-wider">
-                Multi-Tenant SaaS
-              </span>
-            </div>
-          )}
-        </Link>
-      </div>
-
-      {/* Workspace Menu */}
-      <div className="p-3 border-b border-sidebar-border/60">
-        <WorkspaceMenu collapsed={collapsed} />
-      </div>
-
-      {/* Navigation Sections */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5 custom-scrollbar">
-        {NAVIGATION_SECTIONS.map((section) => (
-          <div key={section.title} className="space-y-1">
-            {!collapsed && (
-              <h2 className="px-2.5 text-[10px] font-bold text-slate-500 uppercase tracking-widest">
-                {section.title}
-              </h2>
+    <TooltipProvider delay={0}>
+      <aside
+        className={cn(
+          "flex flex-col border-r border-sidebar-border/30 bg-sidebar text-sidebar-foreground transition-all duration-300 ease-in-out select-none",
+          collapsed ? "w-[72px]" : "w-[256px]",
+          className
+        )}
+        aria-label="Application Sidebar"
+      >
+        {/* Branding Header */}
+        <div className="flex h-16 items-center justify-between border-b border-sidebar-border/30 px-4">
+          <Link
+            href="/"
+            className={cn(
+              "flex items-center gap-2.5 font-bold tracking-tight text-white transition-opacity hover:opacity-95 overflow-hidden",
+              collapsed && "justify-center w-full"
             )}
-            <nav className="space-y-0.5">
-              {section.items.map((item) => {
-                const isActive = pathname === item.href;
-                const Icon = item.icon;
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white font-black text-base shadow-xs">
+              <Store className="h-5 w-5" />
+            </div>
+            {!collapsed && (
+              <div className="flex flex-col min-w-0">
+                <span className="text-sm font-black tracking-tight text-white leading-tight">
+                  OMS Platform
+                </span>
+                <span className="text-[10px] text-slate-400 font-medium mt-0.5 uppercase tracking-wider">
+                  Order Management
+                </span>
+              </div>
+            )}
+          </Link>
+        </div>
 
-                const navButton = (
-                  <div
-                    className={cn(
-                      "group relative flex w-full items-center gap-2.5 font-medium text-xs rounded-xl transition-all h-9 select-none cursor-pointer",
-                      collapsed ? "justify-center px-0 size-9" : "px-2.5",
-                      isActive
-                        ? "bg-blue-600/15 text-white font-semibold shadow-2xs"
-                        : "text-slate-400 hover:text-white hover:bg-white/7",
-                      item.disabled && "opacity-40 cursor-not-allowed hover:bg-transparent hover:text-slate-400"
-                    )}
-                  >
-                    {/* Active vertical cobalt pill indicator */}
-                    {isActive && (
-                      <span
-                        className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-md bg-blue-500"
-                        aria-hidden="true"
-                      />
-                    )}
+        {/* Workspace Menu */}
+        <div className="p-3 border-b border-sidebar-border/30">
+          <WorkspaceMenu collapsed={collapsed} />
+        </div>
 
-                    <Icon
+        {/* Navigation Sections */}
+        <div className="flex-1 overflow-y-auto px-3 py-3 space-y-4 custom-scrollbar">
+          {NAVIGATION_SECTIONS.map((section) => (
+            <div key={section.title} className="space-y-1">
+              {!collapsed && (
+                <h2 className="px-3 py-1.5 text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                  {section.title}
+                </h2>
+              )}
+              <nav className="space-y-0.5">
+                {section.items.map((item) => {
+                  const isActive = checkIsActive(item.href);
+                  const Icon = item.icon;
+
+                  const navContent = (
+                    <div
                       className={cn(
-                        "size-4 shrink-0 transition-colors",
-                        isActive ? "text-blue-400" : "text-slate-400 group-hover:text-slate-200"
+                        "group relative flex w-full items-center gap-3 text-sm font-medium rounded-lg transition-all select-none cursor-pointer",
+                        collapsed ? "justify-center px-0 h-10 w-10 mx-auto" : "px-3 py-2",
+                        isActive
+                          ? "bg-indigo-600/10 text-white font-semibold"
+                          : "text-slate-400 hover:text-white hover:bg-sidebar-accent/50"
                       )}
-                    />
+                    >
+                      {/* Active state vertical outline indicator from ssssyber */}
+                      {isActive && (
+                        <span
+                          className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-md bg-indigo-500"
+                          aria-hidden="true"
+                        />
+                      )}
 
-                    {!collapsed && (
-                      <span className="truncate flex-1 text-left">{item.title}</span>
-                    )}
-
-                    {!collapsed && item.badge && (
-                      <Badge
-                        variant="secondary"
-                        className="ml-auto text-[9px] px-1.5 py-0 h-4 font-normal bg-white/10 text-slate-300 border-0"
-                      >
-                        {item.badge}
-                      </Badge>
-                    )}
-                  </div>
-                );
-
-                if (collapsed) {
-                  return (
-                    <Tooltip key={item.title}>
-                      <TooltipTrigger render={<div />}>
-                        <div>
-                          {item.disabled ? (
-                            navButton
-                          ) : (
-                            <Link href={item.href}>{navButton}</Link>
-                          )}
-                        </div>
-                      </TooltipTrigger>
-                      <TooltipContent side="right" className="text-xs flex items-center gap-2">
-                        <span>{item.title}</span>
-                        {item.badge && (
-                          <span className="text-[10px] text-muted-foreground">({item.badge})</span>
+                      <Icon
+                        className={cn(
+                          "h-5 w-5 shrink-0 transition-colors",
+                          isActive
+                            ? "text-indigo-400"
+                            : "text-slate-400 group-hover:text-white"
                         )}
-                      </TooltipContent>
-                    </Tooltip>
+                      />
+
+                      {!collapsed && (
+                        <span className="truncate flex-1 text-left">{item.title}</span>
+                      )}
+
+                      {!collapsed && item.badge && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded font-bold shrink-0 leading-none bg-indigo-500/15 text-indigo-400">
+                          {item.badge}
+                        </span>
+                      )}
+                    </div>
                   );
-                }
 
-                return (
-                  <div key={item.title}>
-                    {item.disabled ? (
-                      navButton
-                    ) : (
-                      <Link href={item.href} className="block">
-                        {navButton}
-                      </Link>
-                    )}
-                  </div>
-                );
-              })}
-            </nav>
-          </div>
-        ))}
-      </div>
+                  if (collapsed) {
+                    return (
+                      <Tooltip key={item.title}>
+                        <TooltipTrigger render={<div />}>
+                          <Link href={item.href} className="block">
+                            {navContent}
+                          </Link>
+                        </TooltipTrigger>
+                        <TooltipContent
+                          side="right"
+                          className="bg-slate-900 border border-slate-800 text-white px-2.5 py-1 text-xs rounded-md shadow-md"
+                        >
+                          <span>{item.title}</span>
+                        </TooltipContent>
+                      </Tooltip>
+                    );
+                  }
 
-      {/* Collapse Toggle Footer */}
-      <div className="border-t border-sidebar-border/80 p-2 flex items-center justify-between">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onToggleCollapse}
-          className={cn(
-            "w-full text-xs text-slate-400 hover:text-white hover:bg-white/7 justify-center gap-2 h-8.5 rounded-xl",
-            collapsed && "px-0 size-8.5"
-          )}
-          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        >
-          {collapsed ? (
-            <PanelLeft className="size-4" />
-          ) : (
-            <>
-              <PanelLeftClose className="size-4" />
-              <span>Collapse Sidebar</span>
-            </>
-          )}
-        </Button>
-      </div>
-    </aside>
+                  return (
+                    <Link key={item.title} href={item.href} className="block">
+                      {navContent}
+                    </Link>
+                  );
+                })}
+              </nav>
+            </div>
+          ))}
+        </div>
+
+        {/* Collapse Toggle Footer */}
+        <div className="border-t border-sidebar-border/30 p-3 shrink-0">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onToggleCollapse}
+            className={cn(
+              "w-full text-xs text-slate-400 hover:text-white hover:bg-sidebar-accent/50 justify-center gap-2 h-9 rounded-lg cursor-pointer transition-colors",
+              collapsed && "px-0 h-9 w-9 mx-auto"
+            )}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {collapsed ? (
+              <PanelLeft className="h-4 w-4" />
+            ) : (
+              <>
+                <PanelLeftClose className="h-4 w-4" />
+                <span>Collapse Sidebar</span>
+              </>
+            )}
+          </Button>
+        </div>
+      </aside>
+    </TooltipProvider>
   );
 }

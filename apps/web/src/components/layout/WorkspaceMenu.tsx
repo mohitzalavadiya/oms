@@ -53,14 +53,14 @@ export function WorkspaceMenu({
     <DropdownMenu>
       <DropdownMenuTrigger
         className={cn(
-          "w-full flex items-center justify-between gap-2.5 px-2.5 py-2 bg-white/6 hover:bg-white/10 transition-all text-white border border-white/10 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer shadow-2xs",
-          collapsed && "justify-center px-1.5 size-10"
+          "w-full flex items-center justify-between gap-2 px-2.5 py-2 bg-white/6 hover:bg-white/10 transition-colors text-white border border-white/10 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer shadow-xs",
+          collapsed && "justify-center px-1.5 size-9"
         )}
         aria-label="Current Workspace & User Menu"
       >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Avatar className="size-8 rounded-lg border border-blue-400/30 shrink-0 bg-blue-600/25 text-blue-300 font-bold text-xs">
-            <AvatarFallback className="rounded-lg">{initials}</AvatarFallback>
+        <div className="flex items-center gap-2 min-w-0">
+          <Avatar className="size-7.5 rounded-lg shrink-0 bg-indigo-600 text-white font-bold text-xs">
+            <AvatarFallback className="rounded-lg bg-indigo-600 text-white">{initials}</AvatarFallback>
           </Avatar>
           {!collapsed && (
             <div className="flex flex-col text-left min-w-0">
@@ -77,52 +77,52 @@ export function WorkspaceMenu({
         {!collapsed && <ChevronDown className="size-3.5 text-slate-400 shrink-0" />}
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent align="start" className="w-64 p-2 shadow-xl rounded-2xl border border-border/80">
+      <DropdownMenuContent align="start" className="w-64 p-1.5 shadow-xl rounded-2xl border border-slate-200/90 bg-white/95 backdrop-blur-md">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="px-2 py-1.5">
-            <p className="text-xs font-bold text-foreground">Active Workspace</p>
-            <p className="text-[10px] text-muted-foreground font-normal">
+          <DropdownMenuLabel className="px-2.5 py-1">
+            <p className="text-xs font-bold text-slate-900">Active Workspace</p>
+            <p className="text-[10px] text-slate-500 font-normal">
               Single business workspace per Business Owner
             </p>
           </DropdownMenuLabel>
         </DropdownMenuGroup>
 
-        <div className="my-1 rounded-xl border border-blue-200/80 bg-blue-50/60 p-2.5 flex items-center justify-between dark:border-blue-900/50 dark:bg-blue-950/30">
-          <div className="flex items-center gap-2.5">
-            <div className="flex size-7.5 items-center justify-center rounded-lg bg-gradient-to-br from-blue-600 to-blue-700 text-white shadow-2xs">
+        <div className="my-1 rounded-xl border border-slate-100 bg-slate-50/70 p-2.5 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="flex size-7 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs">
               <Building2 className="size-3.5" />
             </div>
             <div>
-              <p className="text-xs font-bold text-foreground">{workspaceName}</p>
-              <p className="text-[10px] text-muted-foreground font-mono">ID: {workspaceId}</p>
+              <p className="text-xs font-bold text-slate-900">{workspaceName}</p>
+              <p className="text-[10px] text-slate-500 font-mono">ID: {workspaceId}</p>
             </div>
           </div>
-          <Check className="size-4 text-emerald-600 stroke-[2.5]" />
+          <Check className="size-3.5 text-emerald-600 stroke-[2.5]" />
         </div>
 
-        <DropdownMenuSeparator />
+        <DropdownMenuSeparator className="bg-slate-100" />
 
-        <DropdownMenuItem className="text-xs py-2 cursor-pointer" onClick={() => router.push("/settings/account")}>
-          <User className="size-3.5 mr-2 text-muted-foreground" />
+        <DropdownMenuItem className="text-xs py-2 cursor-pointer rounded-xl font-semibold" onClick={() => router.push("/settings/account")}>
+          <User className="size-3.5 mr-2 text-slate-500" />
           <span>Account Settings</span>
         </DropdownMenuItem>
 
-        <DropdownMenuItem className="text-xs py-2 cursor-pointer" onClick={() => router.push("/settings/business")}>
-          <Settings className="size-3.5 mr-2 text-muted-foreground" />
+        <DropdownMenuItem className="text-xs py-2 cursor-pointer rounded-xl font-semibold" onClick={() => router.push("/settings/business")}>
+          <Settings className="size-3.5 mr-2 text-slate-500" />
           <span>Business Profile</span>
         </DropdownMenuItem>
 
-        <DropdownMenuItem className="text-xs py-2 cursor-pointer" disabled>
-          <Building2 className="size-3.5 mr-2 text-muted-foreground" />
+        <DropdownMenuItem className="text-xs py-2 cursor-pointer rounded-xl font-semibold" disabled>
+          <Building2 className="size-3.5 mr-2 text-slate-500" />
           <span>Switch Workspace</span>
-          <span className="ml-auto text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground">
+          <span className="ml-auto text-[10px] bg-slate-100 px-1.5 py-0.5 rounded text-slate-500">
             1:1 Locked
           </span>
         </DropdownMenuItem>
 
-        <DropdownMenuSeparator />
+        <DropdownMenuSeparator className="bg-slate-100" />
 
-        <DropdownMenuItem className="text-xs py-2 cursor-pointer text-destructive focus:text-destructive" onClick={handleLogout}>
+        <DropdownMenuItem className="text-xs py-2 cursor-pointer rounded-xl font-semibold text-rose-600 hover:bg-rose-50 hover:text-rose-700" onClick={handleLogout}>
           <LogOut className="size-3.5 mr-2" />
           <span>Sign Out</span>
         </DropdownMenuItem>

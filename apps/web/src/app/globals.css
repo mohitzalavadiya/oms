@@ -26,14 +26,8 @@
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
-  --color-destructive-foreground: var(--destructive-foreground);
   --color-destructive: var(--destructive);
-  --color-success-foreground: var(--success-foreground);
-  --color-success: var(--success);
-  --color-warning-foreground: var(--warning-foreground);
-  --color-warning: var(--warning);
-  --color-info-foreground: var(--info-foreground);
-  --color-info: var(--info);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -46,121 +40,201 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
-  --radius-sm: 8px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
-  --radius-2xl: 24px;
+
+  /* Status Colors */
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-travel: var(--travel);
+  --color-travel-foreground: var(--travel-foreground);
+
+  /* Border radius hierarchy */
+  --radius-xs: 4px;
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+  --radius-2xl: var(--radius-2xl);
 }
 
 :root {
-  /* Approved Core Colors: Electric Cobalt + Slate + Midnight Navy */
+  /* SSSSYBER (Tripdesk) Core Design Tokens */
   --background: #F8FAFC;
   --foreground: #0F172A;
+  
   --card: #FFFFFF;
   --card-foreground: #0F172A;
+  
   --popover: #FFFFFF;
   --popover-foreground: #0F172A;
-  --primary: #1D4ED8;
+  
+  --primary: #4F46E5;
   --primary-foreground: #FFFFFF;
+  
   --secondary: #F1F5F9;
   --secondary-foreground: #0F172A;
+  
   --muted: #F1F5F9;
   --muted-foreground: #64748B;
+  
   --accent: #F1F5F9;
   --accent-foreground: #0F172A;
+  
   --destructive: #DC2626;
   --destructive-foreground: #FFFFFF;
+  
   --border: #E2E8F0;
   --input: #E2E8F0;
-  --ring: #2563EB;
-
-  /* Approved Semantic Status Colors */
-  --success: #059669;
+  --ring: #4F46E5;
+  
+  /* Status variables */
+  --success: #16A34A;
   --success-foreground: #FFFFFF;
-  --warning: #D97706;
+  --warning: #F59E0B;
   --warning-foreground: #FFFFFF;
-  --info: #0284C7;
+  --info: #2563EB;
   --info-foreground: #FFFFFF;
+  --travel: #0D9488;
+  --travel-foreground: #FFFFFF;
 
-  --chart-1: #1D4ED8;
-  --chart-2: #059669;
-  --chart-3: #D97706;
-  --chart-4: #0284C7;
-  --chart-5: #64748B;
-
+  /* Sizing definitions */
+  --radius-sm: 8px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 16px;
   --radius: 12px;
-
-  /* Approved Midnight Navy Sidebar */
-  --sidebar: #0B1120;
+  
+  /* Sidebar styles: Deep Navy background */
+  --sidebar: #0F172A;
   --sidebar-foreground: #F8FAFC;
-  --sidebar-primary: #1D4ED8;
+  --sidebar-primary: #4F46E5;
   --sidebar-primary-foreground: #FFFFFF;
-  --sidebar-accent: rgba(255, 255, 255, 0.07);
+  --sidebar-accent: rgba(255, 255, 255, 0.06);
   --sidebar-accent-foreground: #FFFFFF;
   --sidebar-border: rgba(255, 255, 255, 0.08);
-  --sidebar-ring: #2563EB;
+  --sidebar-ring: #4F46E5;
+  
+  --chart-1: #4F46E5;
+  --chart-2: #0D9488;
+  --chart-3: #2563EB;
+  --chart-4: #F59E0B;
+  --chart-5: #16A34A;
 }
 
 .dark {
-  --background: #0B1120;
+  --background: #090E1A;
   --foreground: #F8FAFC;
+  
   --card: #0F172A;
   --card-foreground: #F8FAFC;
+  
   --popover: #0F172A;
   --popover-foreground: #F8FAFC;
-  --primary: #2563EB;
+  
+  --primary: #6366F1;
   --primary-foreground: #FFFFFF;
+  
   --secondary: #1E293B;
   --secondary-foreground: #F8FAFC;
+  
   --muted: #1E293B;
   --muted-foreground: #94A3B8;
+  
   --accent: #1E293B;
   --accent-foreground: #F8FAFC;
+  
   --destructive: #EF4444;
   --destructive-foreground: #FFFFFF;
-  --border: rgba(255, 255, 255, 0.1);
-  --input: rgba(255, 255, 255, 0.15);
-  --ring: #3B82F6;
-  --chart-1: #3B82F6;
-  --chart-2: #10B981;
-  --chart-3: #F59E0B;
-  --chart-4: #38BDF8;
-  --chart-5: #94A3B8;
-  --sidebar: #070D18;
+  
+  --border: #1E293B;
+  --input: #1E293B;
+  --ring: #6366F1;
+
+  --success: #22C55E;
+  --warning: #F59E0B;
+  --info: #3B82F6;
+  --travel: #14B8A6;
+  
+  --sidebar: #090E1A;
   --sidebar-foreground: #F8FAFC;
-  --sidebar-primary: #2563EB;
+  --sidebar-primary: #6366F1;
   --sidebar-primary-foreground: #FFFFFF;
-  --sidebar-accent: rgba(255, 255, 255, 0.07);
+  --sidebar-accent: rgba(255, 255, 255, 0.05);
   --sidebar-accent-foreground: #FFFFFF;
-  --sidebar-border: rgba(255, 255, 255, 0.08);
-  --sidebar-ring: #3B82F6;
+  --sidebar-border: rgba(255, 255, 255, 0.06);
+  --sidebar-ring: #6366F1;
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-none;
   }
+  
+  *:focus-visible {
+    outline: none;
+  }
+
   body {
-    @apply bg-background text-foreground antialiased;
+    @apply bg-background text-foreground antialiased selection:bg-indigo-600/15 selection:text-indigo-600;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
+  
   html {
     @apply font-sans;
   }
 }
 
-/* Custom scrollbar utility */
+/* Custom styles and helper animations */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Modern sleek custom scrollbar for tables, kanban columns, and panels */
 .custom-scrollbar::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 .custom-scrollbar::-webkit-scrollbar-track {
   background: transparent;
 }
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.28);
+  background: #cbd5e1;
   border-radius: 9999px;
 }
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.48);
+  background: #94a3b8;
+}
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+/* Modern visible horizontal scrollbar for Kanban pipelines and wide ledgers */
+.kanban-scrollbar::-webkit-scrollbar {
+  height: 8px;
+  width: 8px;
+}
+.kanban-scrollbar::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 9999px;
+}
+.kanban-scrollbar::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+  border: 1px solid #f1f5f9;
+}
+.kanban-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+.kanban-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 #f1f5f9;
 }

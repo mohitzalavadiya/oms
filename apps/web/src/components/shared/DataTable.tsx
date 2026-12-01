@@ -23,14 +23,16 @@ import { EmptyState } from "./EmptyState";
 import { ErrorState } from "./ErrorState";
 
 export interface DataTableColumn<T> {
-  id: string;
+  id?: string;
   header: React.ReactNode;
   cell?: (item: T, index: number) => React.ReactNode;
-  accessorKey?: keyof T;
+  accessorKey?: keyof T | string;
   sortable?: boolean;
   align?: "left" | "center" | "right";
   className?: string;
 }
+
+export type ColumnDef<T> = DataTableColumn<T>;
 
 export interface DataTableAction<T> {
   label: string;
@@ -42,7 +44,7 @@ export interface DataTableAction<T> {
 export interface DataTableProps<T> {
   columns: DataTableColumn<T>[];
   data: T[];
-  keyExtractor: (item: T) => string | number;
+  keyExtractor?: (item: T) => string | number;
   selectable?: boolean;
   selectedIds?: (string | number)[];
   onSelectionChange?: (selectedIds: (string | number)[]) => void;
@@ -53,6 +55,7 @@ export interface DataTableProps<T> {
   error?: string | null;
   onRetry?: () => void;
   emptyTitle?: string;
+  emptyMessage?: string;
   emptyDescription?: string;
   actions?: DataTableAction<T>[] | ((item: T) => DataTableAction<T>[]);
   pagination?: {
@@ -68,7 +71,10 @@ export interface DataTableProps<T> {
 export function DataTable<T>({
   columns,
   data,
-  keyExtractor,
+  keyExtractor = (item: T) => {
+    const record = item as Record<string, unknown>;
+    return (record?.id as string | number) || (record?.key as string | number) || Math.random().toString();
+  },
   selectable = false,
   selectedIds = [],
   onSelectionChange,
@@ -78,7 +84,8 @@ export function DataTable<T>({
   isLoading = false,
   error = null,
   onRetry,
-  emptyTitle = "No records found",
+  emptyTitle,
+  emptyMessage = "No records found",
   emptyDescription = "There are no entries available to display at this time.",
   actions,
   pagination,
@@ -86,6 +93,7 @@ export function DataTable<T>({
 }: DataTableProps<T>) {
   const [internalSelected, setInternalSelected] = useState<(string | number)[]>(selectedIds);
   const currentSelected = onSelectionChange ? selectedIds : internalSelected;
+  const resolvedEmptyTitle = emptyTitle || emptyMessage;
 
   const handleSelectAll = (checked: boolean) => {
     const newSelected = checked ? data.map(keyExtractor) : [];
@@ -116,13 +124,13 @@ export function DataTable<T>({
 
   return (
     <div className={cn("space-y-3", className)}>
-      <div className="rounded-2xl border border-border/80 bg-card shadow-2xs overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="rounded-2xl border border-slate-200/90 bg-white shadow-xs overflow-hidden">
+        <div className="overflow-x-auto custom-scrollbar">
           <table className="w-full text-left text-xs border-collapse">
             <thead>
-              <tr className="border-b border-border/80 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:bg-slate-900/60 dark:text-slate-400">
+              <tr className="border-b border-slate-200/80 bg-slate-50/75 text-xs font-semibold text-slate-700">
                 {selectable && (
-                  <th scope="col" className="w-10 px-4 py-3 text-center">
+                  <th scope="col" className="w-10 px-3.5 py-3 text-center">
                     <Checkbox
                       checked={isAllSelected}
                       indeterminate={isSomeSelected && !isAllSelected}
@@ -131,14 +139,15 @@ export function DataTable<T>({
                     />
                   </th>
                 )}
-                {columns.map((col) => {
-                  const isSorted = sortColumn === col.id;
+                {columns.map((col, colIdx) => {
+                  const colId = col.id || (typeof col.accessorKey === "string" ? col.accessorKey : `col-${colIdx}`);
+                  const isSorted = sortColumn === colId;
                   return (
                     <th
-                      key={col.id}
+                      key={colId}
                       scope="col"
                       className={cn(
-                        "px-4 py-3 font-semibold",
+                        "px-3.5 py-3 font-semibold text-slate-700 whitespace-nowrap",
                         col.align === "right" && "text-right",
                         col.align === "center" && "text-center",
                         col.className
@@ -147,18 +156,18 @@ export function DataTable<T>({
                       {col.sortable && onSort ? (
                         <button
                           type="button"
-                          onClick={() => onSort(col.id)}
-                          className="inline-flex items-center gap-1.5 hover:text-foreground transition-colors group cursor-pointer"
+                          onClick={() => onSort(colId)}
+                          className="inline-flex items-center gap-1.5 hover:text-indigo-600 transition-colors group cursor-pointer"
                         >
                           <span>{col.header}</span>
                           {isSorted ? (
                             sortDirection === "asc" ? (
-                              <ChevronUp className="size-3.5 text-primary" />
+                              <ChevronUp className="size-3.5 text-indigo-600" />
                             ) : (
-                              <ChevronDown className="size-3.5 text-primary" />
+                              <ChevronDown className="size-3.5 text-indigo-600" />
                             )
                           ) : (
-                            <ChevronsUpDown className="size-3.5 text-muted-foreground/60 group-hover:text-muted-foreground" />
+                            <ChevronsUpDown className="size-3.5 text-slate-400 group-hover:text-slate-600" />
                           )}
                         </button>
                       ) : (
@@ -168,14 +177,14 @@ export function DataTable<T>({
                   );
                 })}
                 {actions && (
-                  <th scope="col" className="w-12 px-4 py-3 text-right">
+                  <th scope="col" className="w-12 px-3.5 py-3 text-right">
                     <span className="sr-only">Actions</span>
                   </th>
                 )}
               </tr>
             </thead>
 
-            <tbody className="divide-y divide-border/60">
+            <tbody className="divide-y divide-slate-100">
               {isLoading ? (
                 <tr>
                   <td
@@ -191,7 +200,7 @@ export function DataTable<T>({
                     colSpan={columns.length + (selectable ? 1 : 0) + (actions ? 1 : 0)}
                     className="p-8"
                   >
-                    <EmptyState title={emptyTitle} description={emptyDescription} />
+                    <EmptyState title={resolvedEmptyTitle} description={emptyDescription} />
                   </td>
                 </tr>
               ) : (
@@ -204,12 +213,12 @@ export function DataTable<T>({
                     <tr
                       key={key}
                       className={cn(
-                        "transition-colors hover:bg-slate-50/70 focus-within:bg-slate-50/80 dark:hover:bg-slate-800/40",
-                        isSelected && "bg-blue-50/60 dark:bg-blue-950/30"
+                        "transition-colors hover:bg-slate-50/70",
+                        isSelected && "bg-indigo-50/30"
                       )}
                     >
                       {selectable && (
-                        <td className="px-4 py-3 text-center">
+                        <td className="px-3.5 py-3 text-center">
                           <Checkbox
                             checked={isSelected}
                             onCheckedChange={(checked) => handleSelectRow(key, !!checked)}
@@ -217,19 +226,20 @@ export function DataTable<T>({
                           />
                         </td>
                       )}
-                      {columns.map((col) => {
+                      {columns.map((col, colIdx) => {
+                        const colId = col.id || (typeof col.accessorKey === "string" ? col.accessorKey : `col-${colIdx}`);
                         let content: React.ReactNode = null;
                         if (col.cell) {
                           content = col.cell(item, index);
                         } else if (col.accessorKey) {
-                          content = String(item[col.accessorKey] ?? "");
+                          content = String((item as Record<string, unknown>)[col.accessorKey as string] ?? "");
                         }
 
                         return (
                           <td
-                            key={col.id}
+                            key={colId}
                             className={cn(
-                              "px-4 py-3 text-foreground whitespace-nowrap",
+                              "px-3.5 py-3 text-slate-800 whitespace-nowrap",
                               col.align === "right" && "text-right",
                               col.align === "center" && "text-center",
                               col.className
@@ -240,10 +250,10 @@ export function DataTable<T>({
                         );
                       })}
                       {rowActions && rowActions.length > 0 && (
-                        <td className="px-4 py-3 text-right">
+                        <td className="px-3.5 py-3 text-right">
                           <DropdownMenu>
                             <DropdownMenuTrigger
-                              className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                              className="inline-flex size-7.5 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 outline-none transition-colors cursor-pointer"
                               aria-label="Row actions"
                             >
                               <MoreHorizontal className="size-4" />
@@ -253,10 +263,7 @@ export function DataTable<T>({
                                 <DropdownMenuItem
                                   key={actIndex}
                                   onClick={() => action.onClick(item)}
-                                  className={cn(
-                                    action.destructive &&
-                                      "text-destructive focus:bg-destructive/10 focus:text-destructive"
-                                  )}
+                                  variant={action.destructive ? "destructive" : "default"}
                                 >
                                   {action.icon && <span className="mr-2">{action.icon}</span>}
                                   <span>{action.label}</span>
@@ -275,17 +282,17 @@ export function DataTable<T>({
         </div>
 
         {pagination && pagination.totalPages > 1 && (
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-border/80 px-4 py-3 text-xs text-muted-foreground bg-slate-50/50 dark:bg-slate-900/40">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs text-slate-500 bg-slate-50/60">
             <div>
               Showing{" "}
-              <span className="font-medium text-foreground">
+              <span className="font-semibold text-slate-800">
                 {(pagination.currentPage - 1) * pagination.pageSize + 1}
               </span>{" "}
               to{" "}
-              <span className="font-medium text-foreground">
+              <span className="font-semibold text-slate-800">
                 {Math.min(pagination.currentPage * pagination.pageSize, pagination.totalItems)}
               </span>{" "}
-              of <span className="font-medium text-foreground">{pagination.totalItems}</span> results
+              of <span className="font-semibold text-slate-800">{pagination.totalItems}</span> results
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -295,11 +302,12 @@ export function DataTable<T>({
                 onClick={() => pagination.onPageChange(pagination.currentPage - 1)}
                 disabled={pagination.currentPage <= 1}
                 aria-label="Previous page"
+                className="rounded-xl h-8 px-2.5 bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-2xs font-semibold"
               >
                 <ChevronLeft className="size-3.5 mr-1" />
                 Previous
               </Button>
-              <span className="px-2 font-medium text-foreground">
+              <span className="px-2 font-semibold text-slate-700">
                 {pagination.currentPage} / {pagination.totalPages}
               </span>
               <Button
@@ -308,6 +316,7 @@ export function DataTable<T>({
                 onClick={() => pagination.onPageChange(pagination.currentPage + 1)}
                 disabled={pagination.currentPage >= pagination.totalPages}
                 aria-label="Next page"
+                className="rounded-xl h-8 px-2.5 bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-2xs font-semibold"
               >
                 Next
                 <ChevronRight className="size-3.5 ml-1" />

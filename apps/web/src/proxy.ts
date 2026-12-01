@@ -57,10 +57,15 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/orders") ||
     pathname.startsWith("/products") ||
     pathname.startsWith("/inventory") ||
+    pathname.startsWith("/fulfilment") ||
     pathname.startsWith("/shipping") ||
     pathname.startsWith("/returns") ||
+    pathname.startsWith("/finance") ||
     pathname.startsWith("/settlements") ||
-    pathname.startsWith("/reports");
+    pathname.startsWith("/reports") ||
+    pathname.startsWith("/integrations") ||
+    pathname.startsWith("/notifications") ||
+    pathname.startsWith("/admin");
 
   const isDevPreview =
     process.env.NODE_ENV === "development" &&
