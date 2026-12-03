@@ -42,7 +42,7 @@ function SelectTrigger({
       data-slot="select-trigger"
       data-size={size}
       className={cn(
-        "flex w-full min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white px-3 py-2 text-xs text-slate-800 transition-colors outline-none select-none focus:border-indigo-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 data-placeholder:text-slate-400 data-[size=default]:h-9 data-[size=sm]:h-7.5 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5 overflow-hidden",
+        "flex w-full min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white px-3 py-2 text-xs text-slate-800 transition-colors outline-none select-none focus:border-indigo-500 focus-visible:ring-2 focus-visible:ring-indigo-500/40 focus-visible:border-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 data-placeholder:text-slate-400 data-[size=default]:h-9 data-[size=sm]:h-7.5 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5 overflow-hidden",
         className
       )}
       {...props}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useFormik } from "formik";
@@ -9,7 +9,12 @@ import { FormFieldWrapper } from "@/components/shared/FormFieldWrapper";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { resetPasswordSchema, PASSWORD_REGEX, type ResetPasswordInput } from "@oms/shared";
+import {
+  resetPasswordSchema,
+  sanitizeInternalRedirectPath,
+  PASSWORD_REGEX,
+  type ResetPasswordInput,
+} from "@oms/shared";
 import { resetPasswordAction } from "@/actions/auth";
 import { toast } from "sonner";
 import { Eye, EyeOff, AlertCircle, CheckCircle2, Check, Lock } from "lucide-react";
@@ -19,6 +24,15 @@ export default function ResetPasswordPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   const formik = useFormik<ResetPasswordInput>({
     initialValues: {
@@ -35,8 +49,9 @@ export default function ResetPasswordPage() {
           toast.success("Password reset successfully!", {
             description: "Your new credentials are now active.",
           });
-          setTimeout(() => {
-            router.push(result.redirectUrl || "/");
+          const target = sanitizeInternalRedirectPath(result.redirectUrl, "/");
+          redirectTimerRef.current = setTimeout(() => {
+            router.push(target);
             router.refresh();
           }, 1500);
         } else {

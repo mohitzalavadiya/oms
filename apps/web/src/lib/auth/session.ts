@@ -1,7 +1,18 @@
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
-import { prisma, type User, type Workspace } from "@oms/database";
+import {
+  prisma,
+  ContextAuthorizationError,
+  type TenantContext,
+  type PlatformAdminContext,
+  type User,
+  type Workspace,
+} from "@oms/database";
+import {
+  authenticateSessionTenantContext,
+  authenticateSessionPlatformAdminContext,
+} from "@oms/database/server-auth";
 import {
   verifyInactivityStamp,
   createSignedInactivityStamp,
@@ -107,29 +118,116 @@ export async function requireAuth(): Promise<UserSession> {
 }
 
 /**
- * Server guard: Enforces active Business Owner workspace.
- * Prevents users with missing workspaces from accessing operational modules.
+ * Server guard: Enforces active Business Owner workspace and mints a
+ * runtime capability-verified `TenantContext`.
+ * Rejects suspended users, non-BUSINESS_OWNER roles, incomplete provisioning,
+ * and `workspace.ownerId !== user.id` ownership mismatches.
  */
-export async function requireWorkspace(): Promise<UserSession & { workspace: Workspace }> {
-  const session = await requireAuth();
+export async function requireWorkspace(): Promise<
+  UserSession & { workspace: Workspace; tenantContext: TenantContext }
+> {
+  const cookieStore = await cookies();
 
-  if (!session.workspace) {
-    redirect("/login?error=incomplete_provisioning");
+  try {
+    const resolved = await authenticateSessionTenantContext({
+      cookies: cookieStore.getAll(),
+    });
+    if (resolved.inactivityNeedsRefresh) {
+      try {
+        const freshStamp = await createSignedInactivityStamp(resolved.supabaseUserId);
+        cookieStore.set(INACTIVITY_COOKIE_NAME, freshStamp, INACTIVITY_COOKIE_OPTIONS);
+      } catch {
+        // Ignored in Server Components where setting cookies during render is deferred
+      }
+    }
+    return {
+      user: resolved.user,
+      workspace: resolved.workspace,
+      supabaseUserId: resolved.supabaseUserId,
+      email: resolved.email,
+      tenantContext: resolved.tenantContext,
+    };
+  } catch (err) {
+    if (err instanceof ContextAuthorizationError) {
+      switch (err.code) {
+        case "UNAUTHENTICATED_USER": {
+          try {
+            const supabase = await createClient();
+            await supabase.auth.signOut({ scope: "local" });
+            cookieStore.delete(INACTIVITY_COOKIE_NAME);
+          } catch {
+            // Ignored in read-only Server Component render contexts or test environments
+          }
+          redirect("/login");
+        }
+        case "ACCOUNT_SUSPENDED":
+          redirect("/login?error=account_suspended");
+        case "FORBIDDEN_ROLE":
+          redirect("/admin?error=forbidden");
+        case "WORKSPACE_NOT_PROVISIONED":
+          redirect("/login?error=incomplete_provisioning");
+        case "WORKSPACE_OWNERSHIP_MISMATCH":
+          throw err;
+        default:
+          throw err;
+      }
+    }
+    throw err;
   }
-
-  return session as UserSession & { workspace: Workspace };
 }
 
 /**
- * Server guard: Enforces Platform Admin authorization.
- * Strictly prohibits non-platform admins from accessing internal platform tools.
+ * Server guard: Enforces Platform Admin authorization and mints a
+ * runtime capability-verified `PlatformAdminContext`.
+ * Strictly prohibits non-platform admins and prevents Platform Admin workspace ownership.
  */
-export async function requirePlatformAdmin(): Promise<UserSession> {
-  const session = await requireAuth();
+export async function requirePlatformAdmin(): Promise<
+  UserSession & { workspace: null; platformAdminContext: PlatformAdminContext }
+> {
+  const cookieStore = await cookies();
 
-  if (session.user.role !== "PLATFORM_ADMIN") {
-    redirect("/?error=forbidden");
+  try {
+    const resolved = await authenticateSessionPlatformAdminContext({
+      cookies: cookieStore.getAll(),
+    });
+    if (resolved.inactivityNeedsRefresh) {
+      try {
+        const freshStamp = await createSignedInactivityStamp(resolved.supabaseUserId);
+        cookieStore.set(INACTIVITY_COOKIE_NAME, freshStamp, INACTIVITY_COOKIE_OPTIONS);
+      } catch {
+        // Ignored in Server Components where setting cookies during render is deferred
+      }
+    }
+    return {
+      user: resolved.user,
+      workspace: null,
+      supabaseUserId: resolved.supabaseUserId,
+      email: resolved.email,
+      platformAdminContext: resolved.platformAdminContext,
+    };
+  } catch (err) {
+    if (err instanceof ContextAuthorizationError) {
+      switch (err.code) {
+        case "UNAUTHENTICATED_USER": {
+          try {
+            const supabase = await createClient();
+            await supabase.auth.signOut({ scope: "local" });
+            cookieStore.delete(INACTIVITY_COOKIE_NAME);
+          } catch {
+            // Ignored in read-only Server Component render contexts or test environments
+          }
+          redirect("/login");
+        }
+        case "ACCOUNT_SUSPENDED":
+          redirect("/login?error=account_suspended");
+        case "FORBIDDEN_ROLE":
+          redirect("/admin?error=forbidden");
+        case "PLATFORM_ADMIN_WORKSPACE_FORBIDDEN":
+          throw err;
+        default:
+          throw err;
+      }
+    }
+    throw err;
   }
-
-  return session;
 }

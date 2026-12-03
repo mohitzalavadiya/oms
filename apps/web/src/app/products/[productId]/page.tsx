@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { requireWorkspace } from "@/lib/auth/session";
+import { toWorkspaceShellContext } from "@/lib/auth/shell-context";
 import { AppShell } from "@/components/layout/AppShell";
 import { ContentContainer } from "@/components/shared/ContentContainer";
 import { PageHeader } from "@/components/shared/PageHeader";
@@ -20,10 +22,11 @@ interface ProductDetailsPageProps {
 }
 
 export default async function ProductDetailsPage({ params }: ProductDetailsPageProps) {
+  const session = await requireWorkspace();
   const { productId } = await params;
 
   return (
-    <AppShell>
+    <AppShell shellContext={toWorkspaceShellContext(session)}>
       <ContentContainer className="space-y-6">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Button variant="ghost" size="sm" asChild className="h-7 px-2 text-xs">

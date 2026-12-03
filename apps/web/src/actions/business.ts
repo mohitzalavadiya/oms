@@ -1,10 +1,12 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { requireWorkspace } from "@/lib/auth/session";
-import { prisma, logAuditEvent } from "@oms/database";
+import { prisma, appendTransactionalAuditEvent } from "@oms/database";
 import {
-  updateBusinessProfileSchema,
-  type UpdateBusinessProfileInput,
+  AUDIT_ACTIONS,
+  extractPartialBusinessProfileUpdate,
+  type PartialUpdateBusinessProfileInput,
 } from "@oms/shared";
 
 export interface BusinessActionResult<T = unknown> {
@@ -16,16 +18,16 @@ export interface BusinessActionResult<T = unknown> {
 
 /**
  * Update Business Profile.
- * Strictly checks that the active user owns the workspace.
- * Cross-tenant updates are impossible because workspace ID is derived strictly from server session.
+ * Strictly checks that the active user owns the workspace, rejects unknown keys,
+ * preserves omitted fields untouched, and records a transactional audit event.
  */
 export async function updateBusinessProfileAction(
-  input: UpdateBusinessProfileInput
+  input: PartialUpdateBusinessProfileInput
 ): Promise<BusinessActionResult> {
   try {
     const session = await requireWorkspace();
 
-    const validated = await updateBusinessProfileSchema.validate(input, { abortEarly: false });
+    const updateData = await extractPartialBusinessProfileUpdate(input);
 
     // Enforce 1:1 ownership
     if (session.workspace.ownerId !== session.user.id) {
@@ -35,36 +37,32 @@ export async function updateBusinessProfileAction(
       };
     }
 
-    const updatedWorkspace = await prisma.workspace.update({
-      where: { id: session.workspace.id },
-      data: {
-        name: validated.name,
-        legalName: validated.legalName || null,
-        email: validated.email || null,
-        phone: validated.phone || null,
-        address: validated.address || null,
-        city: validated.city || null,
-        pincode: validated.pincode || null,
-        state: validated.state || null,
-        gstin: validated.gstin || null,
-        timezone: validated.timezone || "Asia/Kolkata",
-        currency: validated.currency || "INR",
-        dateFormat: validated.dateFormat || "DD/MM/YYYY",
-      },
+    const updatedWorkspace = await prisma.$transaction(async (tx) => {
+      const workspace = await tx.workspace.update({
+        where: { id: session.workspace.id },
+        data: updateData,
+      });
+
+      await appendTransactionalAuditEvent(tx, {
+        context: session.tenantContext,
+        action: AUDIT_ACTIONS.BUSINESS_PROFILE_UPDATED,
+        resource: "Workspace",
+        resourceId: session.workspace.id,
+        metadata: {
+          updatedFields: Object.keys(updateData),
+          name: updateData.name ?? session.workspace.name,
+          gstin:
+            Object.prototype.hasOwnProperty.call(updateData, "gstin")
+              ? updateData.gstin
+              : session.workspace.gstin,
+        },
+      });
+
+      return workspace;
     });
 
-    await logAuditEvent({
-      workspaceId: session.workspace.id,
-      actorId: session.user.id,
-      action: "BUSINESS_PROFILE_UPDATED",
-      resource: "Workspace",
-      resourceId: session.workspace.id,
-      metadata: {
-        name: validated.name,
-        legalName: validated.legalName,
-        gstin: validated.gstin,
-      },
-    });
+    revalidatePath("/settings/business");
+    revalidatePath("/");
 
     return {
       success: true,
@@ -72,7 +70,7 @@ export async function updateBusinessProfileAction(
       data: updatedWorkspace,
     };
   } catch (err: unknown) {
-    console.error("[Business Update Error]", err);
+    console.error("[Business Update Error]", err instanceof Error ? err.message : "Validation error");
     if (err && typeof err === "object" && "errors" in err && Array.isArray((err as { errors: unknown[] }).errors)) {
       return {
         success: false,

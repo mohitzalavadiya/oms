@@ -9,7 +9,7 @@ import { FormFieldWrapper } from "@/components/shared/FormFieldWrapper";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { loginSchema, type LoginInput } from "@oms/shared";
+import { loginSchema, sanitizeInternalRedirectPath, type LoginInput } from "@oms/shared";
 import { loginAction } from "@/actions/auth";
 import { toast } from "sonner";
 import { Eye, EyeOff, AlertCircle, Mail, Lock } from "lucide-react";
@@ -25,6 +25,15 @@ function LoginForm() {
     }
     if (errorParam === "incomplete_provisioning") {
       return "Workspace provisioning is incomplete. Please log in again to recover.";
+    }
+    if (errorParam === "session_expired") {
+      return "Your session expired due to inactivity. Please log in again.";
+    }
+    if (errorParam === "auth_callback_failed") {
+      return "Authentication link is invalid or has expired. Please try logging in again.";
+    }
+    if (errorParam === "forbidden") {
+      return "You do not have permission to access that area.";
     }
     return null;
   });
@@ -43,7 +52,11 @@ function LoginForm() {
           toast.success("Welcome back!", {
             description: "Redirecting to your workspace...",
           });
-          const redirectTo = searchParams.get("redirectTo") || result.redirectUrl || "/";
+          const safeDefault = sanitizeInternalRedirectPath(result.redirectUrl, "/");
+          const redirectTo = sanitizeInternalRedirectPath(
+            searchParams.get("redirectTo"),
+            safeDefault
+          );
           router.push(redirectTo);
           router.refresh();
         } else {

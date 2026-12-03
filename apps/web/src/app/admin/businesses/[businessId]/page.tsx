@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Building2, ArrowLeft, Ban, ShieldCheck } from "lucide-react";
+import { requirePlatformAdmin } from "@/lib/auth/session";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { ContentContainer } from "@/components/shared/ContentContainer";
 import { DetailSection } from "@/components/shared/DetailSection";
@@ -13,6 +14,7 @@ interface BusinessDetailPageProps {
 }
 
 export default async function AdminBusinessDetailPage({ params }: BusinessDetailPageProps) {
+  await requirePlatformAdmin();
   const { businessId } = await params;
 
   return (

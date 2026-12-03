@@ -12,7 +12,8 @@ import {
 } from "@oms/database";
 
 import {
-  registrationSchema,
+  strictRegistrationSchema,
+  validateStrictDto,
   loginSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
@@ -43,12 +44,39 @@ export interface ActionResult<T = unknown> {
  */
 export async function registerAction(input: RegistrationInput): Promise<ActionResult> {
   try {
-    // 1. Validate input strictly against shared Yup schema
-    const validated = await registrationSchema.validate(input, { abortEarly: false });
+    // 1. Validate input strictly against shared Yup schema (reject unknown fields)
+    const validated = await validateStrictDto(strictRegistrationSchema, input);
+
+    // 2. Enforce IP-based registration abuse rate limit
+    let clientIp = "unknown_source";
+    try {
+      const headerStore = await headers();
+      clientIp = extractClientIp(headerStore);
+    } catch {
+      clientIp = "unknown_source";
+    }
+
+    const rateLimitCheck = await checkRateLimit({
+      clientIp,
+      type: "REGISTER",
+    });
+
+    if (!rateLimitCheck.allowed) {
+      const retryMinutes = Math.max(1, Math.ceil((rateLimitCheck.retryAfterSeconds || 1800) / 60));
+      return {
+        success: false,
+        error: `Too many registration attempts from your network. Please wait ${retryMinutes} minutes before trying again.`,
+      };
+    }
+
+    await recordFailedAttempt({
+      clientIp,
+      type: "REGISTER",
+    });
 
     const supabase = await createClient();
 
-    // 2. Create the identity in Supabase Auth
+    // 3. Create the identity in Supabase Auth
     // Email confirmation is intentionally disabled for Phase 2 initial release
     const { data: authData, error: authError } = await supabase.auth.signUp({
       email: validated.email,
@@ -66,12 +94,13 @@ export async function registerAction(input: RegistrationInput): Promise<ActionRe
       if (authError.message.toLowerCase().includes("already registered")) {
         return {
           success: false,
-          error: "An account with this email address already exists. Please log in instead.",
+          error:
+            "Unable to create account with the provided details. If you already have an account, please log in or reset your password.",
         };
       }
       return {
         success: false,
-        error: authError.message || "Failed to create account. Please try again.",
+        error: "Failed to create account. Please verify your details and try again.",
       };
     }
 
@@ -113,7 +142,8 @@ export async function registerAction(input: RegistrationInput): Promise<ActionRe
       redirectUrl: "/",
     };
   } catch (err: unknown) {
-    console.error("[Register Error]", err);
+    // Never log raw Yup errors (err.value contains plaintext passwords)
+    console.error("[Register Error]", err instanceof Error ? err.message : "Validation or registration error");
     if (err && typeof err === "object" && "errors" in err && Array.isArray((err as { errors: unknown[] }).errors)) {
       return {
         success: false,
@@ -138,12 +168,12 @@ export async function loginAction(input: LoginInput): Promise<ActionResult> {
     const validated = await loginSchema.validate(input);
 
     // 1. Identify client source using trusted proxy strategy
-    let clientIp = "127.0.0.1";
+    let clientIp = "unknown_source";
     try {
       const headerStore = await headers();
       clientIp = extractClientIp(headerStore);
-    } catch (hErr) {
-      console.warn("[Login] Could not read request headers, fallback to default source:", hErr);
+    } catch {
+      clientIp = "unknown_source";
     }
 
     // 2. Check active rate-limiting cooldowns before contacting authentication service
@@ -184,14 +214,8 @@ export async function loginAction(input: LoginInput): Promise<ActionResult> {
       };
     }
 
-    // 4. Successful authentication: Reset failed attempt counters for this account/source
-    await resetRateLimit({
-      email: validated.email,
-      clientIp,
-      type: "LOGIN",
-    });
-
-    // Resolve OMS User from database
+    // Resolve OMS User from database BEFORE clearing rate limit so suspended accounts
+    // cannot bypass repeated login throttling
     let user = await prisma.user.findUnique({
       where: { authUserId: data.user.id },
       include: { workspace: true },
@@ -232,7 +256,14 @@ export async function loginAction(input: LoginInput): Promise<ActionResult> {
       };
     }
 
-    // Safe recovery: If user has no workspace yet, re-provision
+    // 4. Active account verified: Reset failed attempt counters for this account/source
+    await resetRateLimit({
+      email: validated.email,
+      clientIp,
+      type: "LOGIN",
+    });
+
+    // Safe recovery: If Business Owner has no workspace yet, re-provision and reload workspace ID
     if (user && !user.workspace && user.role === "BUSINESS_OWNER") {
       const businessName = (data.user.user_metadata?.businessName as string) || `${user.fullName}'s Workspace`;
       await provisionBusinessOwner({
@@ -240,6 +271,10 @@ export async function loginAction(input: LoginInput): Promise<ActionResult> {
         email: user.email,
         fullName: user.fullName,
         businessName,
+      });
+      user = await prisma.user.findUnique({
+        where: { id: user.id },
+        include: { workspace: true },
       });
     }
 
@@ -249,7 +284,10 @@ export async function loginAction(input: LoginInput): Promise<ActionResult> {
       const inactivityStamp = await createSignedInactivityStamp(data.user.id);
       cookieStore.set(INACTIVITY_COOKIE_NAME, inactivityStamp, INACTIVITY_COOKIE_OPTIONS);
     } catch (cookieErr) {
-      console.warn("Could not set inactivity stamp on login:", cookieErr);
+      console.warn(
+        "Could not set inactivity stamp on login:",
+        cookieErr instanceof Error ? cookieErr.message : "Unknown error"
+      );
     }
 
     if (user) {
@@ -262,13 +300,16 @@ export async function loginAction(input: LoginInput): Promise<ActionResult> {
       });
     }
 
+    const defaultRedirect = user?.role === "PLATFORM_ADMIN" ? "/admin" : "/";
+
     return {
       success: true,
       message: "Authentication successful.",
-      redirectUrl: "/",
+      redirectUrl: defaultRedirect,
     };
   } catch (err: unknown) {
-    console.error("[Login Error]", err);
+    // Never log raw Yup errors (err.value contains plaintext passwords)
+    console.error("[Login Error]", err instanceof Error ? err.message : "Authentication error");
     return {
       success: false,
       error: "Invalid email address or password.",
@@ -286,12 +327,12 @@ export async function forgotPasswordAction(input: ForgotPasswordInput): Promise<
   try {
     const validated = await forgotPasswordSchema.validate(input);
 
-    let clientIp = "127.0.0.1";
+    let clientIp = "unknown_source";
     try {
       const headerStore = await headers();
       clientIp = extractClientIp(headerStore);
     } catch {
-      // Ignored
+      clientIp = "unknown_source";
     }
 
     // 1. Check recovery rate limits
@@ -329,7 +370,7 @@ export async function forgotPasswordAction(input: ForgotPasswordInput): Promise<
       message: "If an account exists with this email address, password recovery instructions have been sent.",
     };
   } catch (err: unknown) {
-    console.error("[Forgot Password Error]", err);
+    console.error("[Forgot Password Error]", err instanceof Error ? err.message : "Recovery request error");
     // Generic response to avoid email enumeration
     return {
       success: true,
@@ -364,7 +405,7 @@ export async function resetPasswordAction(input: ResetPasswordInput): Promise<Ac
     if (updateError) {
       return {
         success: false,
-        error: updateError.message || "Failed to update password. Please try again.",
+        error: "Failed to update password. Please verify your recovery session and try again.",
       };
     }
 
@@ -403,10 +444,11 @@ export async function resetPasswordAction(input: ResetPasswordInput): Promise<Ac
     return {
       success: true,
       message: "Your password has been reset successfully. You may now continue.",
-      redirectUrl: "/",
+      redirectUrl: omsUser?.role === "PLATFORM_ADMIN" ? "/admin" : "/",
     };
   } catch (err: unknown) {
-    console.error("[Reset Password Error]", err);
+    // Never log raw Yup errors (err.value contains plaintext passwords)
+    console.error("[Reset Password Error]", err instanceof Error ? err.message : "Password reset error");
     return {
       success: false,
       error: "Failed to reset password. Please verify the password requirements and try again.",

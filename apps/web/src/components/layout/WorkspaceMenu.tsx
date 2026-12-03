@@ -14,6 +14,8 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Building2, Check, ChevronDown, ShieldCheck, User, Settings, LogOut } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { logoutAction } from "@/actions/auth";
+import { useShellContext } from "./ShellContextProvider";
+import { getInitials } from "@/lib/auth/shell-context";
 
 interface WorkspaceMenuProps {
   collapsed?: boolean;
@@ -25,19 +27,20 @@ interface WorkspaceMenuProps {
 
 export function WorkspaceMenu({
   collapsed = false,
-  workspaceName = "Surat Merchant Hub",
-  workspaceId = "ws_surat_01",
-  userName = "Mohit Patel",
-  userRole = "Business Owner",
+  workspaceName,
+  workspaceId,
+  userName,
+  userRole,
 }: WorkspaceMenuProps) {
   const router = useRouter();
+  const shellContext = useShellContext();
+  const resolvedWorkspaceName =
+    workspaceName || shellContext?.workspaceName || "Merchant Workspace";
+  const resolvedWorkspaceId = workspaceId || shellContext?.workspaceId || "—";
+  const resolvedUserName = userName || shellContext?.userName || "Account";
+  const resolvedUserRole = userRole || "Business Owner";
 
-  const initials = userName
-    .split(" ")
-    .map((n) => n[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase() || "BO";
+  const initials = getInitials(resolvedUserName, "BO");
 
   const handleLogout = async () => {
     try {
@@ -65,11 +68,11 @@ export function WorkspaceMenu({
           {!collapsed && (
             <div className="flex flex-col text-left min-w-0">
               <span className="truncate text-xs font-semibold text-white">
-                {workspaceName}
+                {resolvedWorkspaceName}
               </span>
               <span className="truncate text-[10px] text-slate-400 flex items-center gap-1">
                 <ShieldCheck className="size-3 text-emerald-400 inline shrink-0" />
-                {userRole}
+                {resolvedUserName} · {resolvedUserRole}
               </span>
             </div>
           )}
@@ -92,9 +95,9 @@ export function WorkspaceMenu({
             <div className="flex size-7 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs">
               <Building2 className="size-3.5" />
             </div>
-            <div>
-              <p className="text-xs font-bold text-slate-900">{workspaceName}</p>
-              <p className="text-[10px] text-slate-500 font-mono">ID: {workspaceId}</p>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-slate-900 truncate">{resolvedWorkspaceName}</p>
+              <p className="text-[10px] text-slate-500 font-mono truncate">ID: {resolvedWorkspaceId}</p>
             </div>
           </div>
           <Check className="size-3.5 text-emerald-600 stroke-[2.5]" />

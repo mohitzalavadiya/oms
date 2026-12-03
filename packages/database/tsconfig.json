@@ -1,6 +1,9 @@
 {
   "extends": "@oms/config/base.json",
   "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
     "rootDir": "src",
     "outDir": "dist"
   },

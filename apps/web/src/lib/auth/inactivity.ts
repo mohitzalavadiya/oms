@@ -78,6 +78,17 @@ export interface InactivityVerificationResult {
   needsRefresh: boolean;
 }
 
+function constantTimeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 /**
  * Verifies a signed inactivity cookie value against the authenticated user ID.
  * If the cookie is absent, evaluates fallbackTimestampMs (e.g. user.last_sign_in_at)
@@ -133,7 +144,7 @@ export async function verifyInactivityStamp(
   const payload = `${timestampStr}:${cookieUserId}`;
   const expectedSignature = await computeHmacSha256(payload, secret);
 
-  if (signature !== expectedSignature) {
+  if (!constantTimeEqualHex(signature, expectedSignature)) {
     // Signature mismatch: forged, modified, or signed with rotated/previous secret
     return { valid: false, timestamp: 0, expired: true, needsRefresh: false };
   }

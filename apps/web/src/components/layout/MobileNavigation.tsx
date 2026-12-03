@@ -33,10 +33,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { WorkspaceMenu } from "./WorkspaceMenu";
+import type { AppShellContextData } from "@/lib/auth/shell-context";
 
 interface MobileNavigationProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  shellContext?: AppShellContextData;
 }
 
 interface MobileNavItem {
@@ -116,7 +118,7 @@ const MOBILE_SECTIONS: MobileSection[] = [
   },
 ];
 
-export function MobileNavigation({ open, onOpenChange }: MobileNavigationProps) {
+export function MobileNavigation({ open, onOpenChange, shellContext }: MobileNavigationProps) {
   const pathname = usePathname();
 
   const checkIsActive = (href: string) => {
@@ -177,7 +179,11 @@ export function MobileNavigation({ open, onOpenChange }: MobileNavigationProps) 
           </SheetHeader>
 
           <div className="p-3 border-b border-sidebar-border/30">
-            <WorkspaceMenu />
+            <WorkspaceMenu
+              workspaceName={shellContext?.workspaceName ?? undefined}
+              workspaceId={shellContext?.workspaceId ?? undefined}
+              userName={shellContext?.userName}
+            />
           </div>
 
           <div className="flex-1 overflow-y-auto p-3 space-y-4 custom-scrollbar">

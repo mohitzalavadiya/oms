@@ -30,7 +30,6 @@ import {
   Building2,
   User,
   CreditCard,
-  Shield,
   ArrowRight,
 } from "lucide-react";
 
@@ -210,15 +209,6 @@ const SEARCH_MODULES: SearchModuleItem[] = [
     icon: <CreditCard className="size-4" />,
     description: "Plan limits, invoices, and payment methods",
   },
-  // Platform Admin
-  {
-    id: "admin",
-    title: "Platform Admin Console",
-    href: "/admin",
-    category: "Platform Admin",
-    icon: <Shield className="size-4" />,
-    description: "SaaS tenant governance and platform health",
-  },
 ];
 
 export function GlobalSearchDialog({ open, onOpenChange }: GlobalSearchDialogProps) {
@@ -276,9 +266,10 @@ export function GlobalSearchDialog({ open, onOpenChange }: GlobalSearchDialogPro
             </div>
           ) : (
             filtered.map((item) => (
-              <div
+              <button
+                type="button"
                 key={item.id}
-                className="flex items-center justify-between rounded-md p-2 transition-colors hover:bg-accent/60 cursor-pointer group"
+                className="w-full text-left flex items-center justify-between rounded-md p-2 transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 cursor-pointer group"
                 onClick={() => handleSelect(item.href)}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -301,7 +292,7 @@ export function GlobalSearchDialog({ open, onOpenChange }: GlobalSearchDialogPro
                   </Badge>
                   <ArrowRight className="size-3 text-muted-foreground group-hover:text-primary transition-transform group-hover:translate-x-0.5" />
                 </div>
-              </div>
+              </button>
             ))
           )}
         </div>

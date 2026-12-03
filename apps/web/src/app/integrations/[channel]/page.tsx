@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { ArrowLeft, ShieldCheck, AlertTriangle, Key, Lock, ExternalLink } from "lucide-react";
+import { requireWorkspace } from "@/lib/auth/session";
+import { toWorkspaceShellContext } from "@/lib/auth/shell-context";
 import { AppShell } from "@/components/layout/AppShell";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { ContentContainer } from "@/components/layout/ContentContainer";
@@ -69,13 +71,15 @@ interface ChannelDetailPageProps {
 }
 
 export default async function ChannelDetailPage({ params }: ChannelDetailPageProps) {
+  const session = await requireWorkspace();
+  const shellContext = toWorkspaceShellContext(session);
   const { channel } = await params;
   const channelKey = channel.toLowerCase();
   const config = CHANNEL_CONFIGS[channelKey];
 
   if (!config) {
     return (
-      <AppShell>
+      <AppShell shellContext={shellContext}>
         <ContentContainer>
           <div className="py-16 text-center max-w-md mx-auto">
             <div className="h-12 w-12 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 mx-auto mb-4">
@@ -98,7 +102,7 @@ export default async function ChannelDetailPage({ params }: ChannelDetailPagePro
   }
 
   return (
-    <AppShell>
+    <AppShell shellContext={shellContext}>
       <ContentContainer>
         <PageHeader
           title={`${config.name} Connection`}

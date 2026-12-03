@@ -171,11 +171,12 @@
 
 @layer base {
   * {
-    @apply border-border outline-none;
+    @apply border-border;
   }
-  
+
   *:focus-visible {
-    outline: none;
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 
   body {

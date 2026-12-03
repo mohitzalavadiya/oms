@@ -34,6 +34,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { WorkspaceMenu } from "./WorkspaceMenu";
+import type { AppShellContextData } from "@/lib/auth/shell-context";
 
 export interface NavItem {
   title: string;
@@ -188,12 +189,14 @@ export const NAVIGATION_SECTIONS: NavSection[] = [
 interface AppSidebarProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
+  shellContext?: AppShellContextData;
   className?: string;
 }
 
 export function AppSidebar({
   collapsed,
   onToggleCollapse,
+  shellContext,
   className,
 }: AppSidebarProps) {
   const pathname = usePathname();
@@ -257,7 +260,12 @@ export function AppSidebar({
 
         {/* Workspace Menu */}
         <div className="p-3 border-b border-sidebar-border/30">
-          <WorkspaceMenu collapsed={collapsed} />
+          <WorkspaceMenu
+            collapsed={collapsed}
+            workspaceName={shellContext?.workspaceName ?? undefined}
+            workspaceId={shellContext?.workspaceId ?? undefined}
+            userName={shellContext?.userName}
+          />
         </div>
 
         {/* Navigation Sections */}

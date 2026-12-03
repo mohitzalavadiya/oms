@@ -1,5 +1,6 @@
 import React from "react";
 import { requirePlatformAdmin } from "@/lib/auth/session";
+import { toAdminShellContext } from "@/lib/auth/shell-context";
 import { AdminShell } from "@/components/admin/AdminShell";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +18,7 @@ export default async function AdminLayout({
   // Strict server-side authorization: only PLATFORM_ADMIN role is permitted.
   // Business Owners are redirected to /?error=forbidden
   // Unauthenticated users are redirected to /login
-  await requirePlatformAdmin();
+  const session = await requirePlatformAdmin();
 
-  return <AdminShell>{children}</AdminShell>;
+  return <AdminShell shellContext={toAdminShellContext(session)}>{children}</AdminShell>;
 }

@@ -19,9 +19,9 @@ export interface ChannelOption {
 
 export const APPROVED_MARKETPLACES: ChannelOption[] = [
   { value: "all", label: "All Marketplaces" },
-  { value: "amazon", label: "Amazon" },
-  { value: "flipkart", label: "Flipkart" },
-  { value: "meesho", label: "Meesho" },
+  { value: "AMAZON", label: "Amazon" },
+  { value: "FLIPKART", label: "Flipkart" },
+  { value: "MEESHO", label: "Meesho" },
 ];
 
 export interface StatusOption {
@@ -82,6 +82,7 @@ export function SearchFilterBar({
             value={currentSearch}
             onChange={(e) => onSearchChange?.(e.target.value)}
             placeholder={currentPlaceholder}
+            aria-label={currentPlaceholder}
             className="h-9 pl-8.5 pr-8 text-xs bg-slate-50/70 border border-slate-200 rounded-xl focus:border-indigo-500 focus:bg-white text-slate-800 placeholder:text-slate-400"
           />
           {currentSearch && (
@@ -103,7 +104,10 @@ export function SearchFilterBar({
               value={currentChannel}
               onValueChange={(val) => onChannelChange(val || "all")}
             >
-              <SelectTrigger className="h-9 text-xs bg-white/80 border-slate-200 rounded-xl">
+              <SelectTrigger
+                className="h-9 text-xs bg-white/80 border-slate-200 rounded-xl"
+                aria-label="Filter by marketplace"
+              >
                 <SelectValue placeholder="Marketplace" />
               </SelectTrigger>
               <SelectContent className="rounded-2xl border-slate-200/90 shadow-xl bg-white/95">
@@ -124,7 +128,10 @@ export function SearchFilterBar({
               value={currentStatus}
               onValueChange={(val) => onStatusChange(val || "all")}
             >
-              <SelectTrigger className="h-9 text-xs bg-white/80 border-slate-200 rounded-xl">
+              <SelectTrigger
+                className="h-9 text-xs bg-white/80 border-slate-200 rounded-xl"
+                aria-label="Filter by status"
+              >
                 <SelectValue placeholder="Status" />
               </SelectTrigger>
               <SelectContent className="rounded-2xl border-slate-200/90 shadow-xl bg-white/95">

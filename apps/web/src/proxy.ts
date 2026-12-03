@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { sanitizeInternalRedirectPath } from "@oms/shared";
 import {
   verifyInactivityStamp,
   createSignedInactivityStamp,
@@ -14,6 +15,14 @@ interface ProxyCookieToSet {
 }
 
 export async function proxy(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+
+  // Cron API routes enforce their own Bearer / x-cron-secret verification;
+  // /auth/callback performs Supabase PKCE exchange before a session cookie exists.
+  if (pathname.startsWith("/api/") || pathname === "/auth/callback") {
+    return NextResponse.next({ request });
+  }
+
   let supabaseResponse = NextResponse.next({
     request,
   });
@@ -45,14 +54,14 @@ export async function proxy(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const pathname = request.nextUrl.pathname;
-
   const isAuthPage =
     pathname === "/login" ||
     pathname === "/register" ||
     pathname === "/forgot-password";
 
   const isProtectedPage =
+    pathname === "/" ||
+    pathname === "/reset-password" ||
     pathname.startsWith("/settings") ||
     pathname.startsWith("/orders") ||
     pathname.startsWith("/products") ||
@@ -66,10 +75,6 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/integrations") ||
     pathname.startsWith("/notifications") ||
     pathname.startsWith("/admin");
-
-  const isDevPreview =
-    process.env.NODE_ENV === "development" &&
-    request.nextUrl.searchParams.get("preview") === "true";
 
   // Check server-verified rolling 7-day inactivity timeout
   if (user) {
@@ -91,7 +96,10 @@ export async function proxy(request: NextRequest) {
       redirectUrl.pathname = "/login";
       redirectUrl.searchParams.set("error", "session_expired");
       if (isProtectedPage) {
-        redirectUrl.searchParams.set("redirectTo", pathname);
+        redirectUrl.searchParams.set(
+          "redirectTo",
+          sanitizeInternalRedirectPath(`${pathname}${request.nextUrl.search}`, "/")
+        );
       }
       const response = NextResponse.redirect(redirectUrl);
       response.cookies.delete(INACTIVITY_COOKIE_NAME);
@@ -114,10 +122,14 @@ export async function proxy(request: NextRequest) {
   }
 
   // If user is unauthenticated and attempting to visit a protected page
-  if (!user && isProtectedPage && !isDevPreview) {
+  if (!user && isProtectedPage) {
     const redirectUrl = request.nextUrl.clone();
     redirectUrl.pathname = "/login";
-    redirectUrl.searchParams.set("redirectTo", pathname);
+    redirectUrl.search = "";
+    redirectUrl.searchParams.set(
+      "redirectTo",
+      sanitizeInternalRedirectPath(`${pathname}${request.nextUrl.search}`, "/")
+    );
     return NextResponse.redirect(redirectUrl);
   }
 
@@ -140,6 +152,6 @@ export const config = {
      * - favicon.ico (favicon file)
      * - public assets (.svg, .png, etc.)
      */
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|api/|auth/callback|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

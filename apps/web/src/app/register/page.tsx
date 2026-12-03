@@ -127,7 +127,7 @@ export default function RegisterPage() {
             <Input
               id="fullName"
               name="fullName"
-              placeholder="e.g., Mohit Patel"
+              placeholder="e.g., Priya Sharma"
               value={formik.values.fullName}
               onChange={formik.handleChange}
               onBlur={formik.handleBlur}
@@ -151,7 +151,7 @@ export default function RegisterPage() {
                 id="email"
                 name="email"
                 type="email"
-                placeholder="mohit@merchant.com"
+                placeholder="owner@company.com"
                 value={formik.values.email}
                 onChange={formik.handleChange}
                 onBlur={formik.handleBlur}
@@ -304,7 +304,9 @@ export default function RegisterPage() {
                     name="gstin"
                     placeholder="24AAACA1234A1Z5"
                     value={formik.values.gstin}
-                    onChange={formik.handleChange}
+                    onChange={(e) =>
+                      formik.setFieldValue("gstin", e.target.value.toUpperCase())
+                    }
                     onBlur={formik.handleBlur}
                     className="uppercase font-mono"
                   />

@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { Landmark, ArrowLeft, Download, FileText, ShieldCheck } from "lucide-react";
+import { requireWorkspace } from "@/lib/auth/session";
+import { toWorkspaceShellContext } from "@/lib/auth/shell-context";
 import { AppShell } from "@/components/layout/AppShell";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { ContentContainer } from "@/components/shared/ContentContainer";
@@ -14,10 +16,11 @@ interface SettlementDetailPageProps {
 }
 
 export default async function SettlementDetailPage({ params }: SettlementDetailPageProps) {
+  const session = await requireWorkspace();
   const { settlementId } = await params;
 
   return (
-    <AppShell>
+    <AppShell shellContext={toWorkspaceShellContext(session)}>
       <ContentContainer>
         <PageHeader
           title={`Settlement ${settlementId}`}

@@ -17,7 +17,7 @@ import {
   resetRateLimit,
   cleanupExpiredRateLimits,
   safeSecretCompare,
-} from "../../../database/src/rate-limit-core.mjs";
+} from "../../../database/dist/index.js";
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";

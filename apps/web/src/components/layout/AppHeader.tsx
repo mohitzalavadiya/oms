@@ -5,7 +5,6 @@ import {
   Menu,
   Search,
   Bell,
-  CheckCircle2,
   ExternalLink,
   Building2,
   Store,
@@ -19,15 +18,28 @@ import {
 import Link from "next/link";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { GlobalSearchDialog } from "./GlobalSearchDialog";
+import { useShellContext } from "./ShellContextProvider";
+import { getInitials } from "@/lib/auth/shell-context";
 
 interface AppHeaderProps {
   onOpenMobileNav: () => void;
   onToggleSidebar?: () => void;
   workspaceName?: string;
+  userName?: string;
 }
 
-export function AppHeader({ onOpenMobileNav, onToggleSidebar, workspaceName }: AppHeaderProps) {
+export function AppHeader({
+  onOpenMobileNav,
+  onToggleSidebar,
+  workspaceName,
+  userName,
+}: AppHeaderProps) {
   const [searchOpen, setSearchOpen] = useState(false);
+  const shellContext = useShellContext();
+  const resolvedWorkspaceName =
+    workspaceName || shellContext?.workspaceName || "Merchant Workspace";
+  const resolvedUserName = userName || shellContext?.userName;
+  const initials = getInitials(resolvedUserName, "OM");
 
   return (
     <>
@@ -70,7 +82,7 @@ export function AppHeader({ onOpenMobileNav, onToggleSidebar, workspaceName }: A
             <div className="hidden min-[360px]:flex items-center gap-1.5 bg-indigo-50/80 border border-indigo-200/80 px-2 sm:px-2.5 py-1 rounded-lg text-xs shrink min-w-0">
               <Building2 className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
               <span className="font-bold text-indigo-900 truncate max-w-[110px] sm:max-w-[220px]">
-                {workspaceName || "Merchant Workspace"}
+                {resolvedWorkspaceName}
               </span>
               <span className="text-[10px] text-indigo-600 font-mono font-semibold hidden md:inline shrink-0">
                 Active
@@ -81,9 +93,11 @@ export function AppHeader({ onOpenMobileNav, onToggleSidebar, workspaceName }: A
 
         {/* Right: Global Search Trigger, Notifications & User Avatar */}
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-          {/* Global Search Button from ssssyber */}
+          {/* Global Search Button */}
           <button
+            type="button"
             onClick={() => setSearchOpen(true)}
+            aria-label="Search modules"
             className="flex h-9 w-36 sm:w-56 lg:w-72 items-center justify-between rounded-lg border border-slate-200 bg-slate-50/80 px-3 text-xs text-slate-500 hover:bg-slate-100/80 transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-2 truncate">
@@ -100,38 +114,29 @@ export function AppHeader({ onOpenMobileNav, onToggleSidebar, workspaceName }: A
           {/* Notifications Popover */}
           <Popover>
             <PopoverTrigger
-              className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer transition-colors"
+              className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer transition-colors"
               aria-label="Notifications"
             >
               <Bell className="h-4 w-4" />
-              <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-indigo-600 ring-2 ring-white" />
             </PopoverTrigger>
 
             <PopoverContent align="end" className="w-80 p-0 shadow-xl rounded-2xl border border-slate-200/90 bg-white/95 backdrop-blur-md">
               <div className="border-b border-slate-100 p-3.5 bg-slate-50/50 rounded-t-2xl">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-bold text-slate-900">System Notifications</h3>
-                  <Badge variant="outline" className="text-[10px] bg-indigo-50 text-indigo-700 border-indigo-200 font-bold rounded-full">
-                    1 Notice
+                  <Badge variant="outline" className="text-[10px] bg-slate-100 text-slate-600 border-slate-200 font-bold rounded-full">
+                    0 Unread
                   </Badge>
                 </div>
               </div>
 
-              <div className="p-3.5 divide-y divide-slate-100">
-                <div className="flex items-start gap-2.5 py-1">
-                  <CheckCircle2 className="size-4 text-emerald-600 shrink-0 mt-0.5" />
-                  <div className="space-y-0.5">
-                    <p className="text-xs font-bold text-slate-900">
-                      Workspace Ready
-                    </p>
-                    <p className="text-[11px] text-slate-500 leading-normal">
-                      Initial scope: Amazon, Flipkart, and Meesho.
-                    </p>
-                    <span className="text-[10px] text-slate-400 block font-mono">
-                      Setup Ready
-                    </span>
-                  </div>
-                </div>
+              <div className="p-4 text-center">
+                <p className="text-xs font-semibold text-slate-800">
+                  No unread notifications
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1 leading-normal">
+                  Alerts for low-stock thresholds, dispatch deadlines, and payouts will appear here.
+                </p>
               </div>
 
               <div className="border-t border-slate-100 p-2.5 bg-slate-50/50 rounded-b-2xl text-center">
@@ -149,11 +154,11 @@ export function AppHeader({ onOpenMobileNav, onToggleSidebar, workspaceName }: A
           {/* User Account Shortcut */}
           <Link
             href="/settings/account"
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer transition-colors"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer transition-colors"
             aria-label="Account Settings"
           >
             <Avatar className="size-7 rounded-lg bg-indigo-600 text-white font-bold text-[11px]">
-              <AvatarFallback className="rounded-lg bg-indigo-600 text-white">MP</AvatarFallback>
+              <AvatarFallback className="rounded-lg bg-indigo-600 text-white">{initials}</AvatarFallback>
             </Avatar>
           </Link>
         </div>

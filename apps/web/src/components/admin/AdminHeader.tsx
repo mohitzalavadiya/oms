@@ -3,16 +3,22 @@
 import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, ExternalLink, ChevronRight } from "lucide-react";
-import { buttonVariants } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { Menu, ChevronRight, User } from "lucide-react";
+import { useShellContext } from "@/components/layout/ShellContextProvider";
+import { getInitials, type AppShellContextData } from "@/lib/auth/shell-context";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 
 interface AdminHeaderProps {
   onOpenMobileNav?: () => void;
+  shellContext?: AppShellContextData;
 }
 
-export function AdminHeader({ onOpenMobileNav }: AdminHeaderProps) {
+export function AdminHeader({ onOpenMobileNav, shellContext }: AdminHeaderProps) {
   const pathname = usePathname();
+  const inheritedContext = useShellContext();
+  const activeContext = shellContext ?? inheritedContext;
+  const adminName = activeContext?.userName || "Platform Admin";
+  const initials = getInitials(activeContext?.userName, "PA");
 
   // Parse path for breadcrumb segments
   const pathParts = pathname.split("/").filter(Boolean);
@@ -29,8 +35,10 @@ export function AdminHeader({ onOpenMobileNav }: AdminHeaderProps) {
       <div className="flex items-center gap-3 min-w-0">
         {onOpenMobileNav && (
           <button
+            type="button"
             onClick={onOpenMobileNav}
-            className="md:hidden flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition-colors"
+            aria-label="Open admin menu"
+            className="md:hidden flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition-colors cursor-pointer"
           >
             <Menu className="h-5 w-5" />
           </button>
@@ -57,18 +65,23 @@ export function AdminHeader({ onOpenMobileNav }: AdminHeaderProps) {
       </div>
 
       <div className="flex items-center gap-2.5 shrink-0">
-        {/* Platform Admin context pill from ssssyber */}
         <div className="hidden min-[360px]:flex items-center gap-1.5 bg-purple-50 border border-purple-200 px-2.5 py-1 rounded-lg text-xs">
           <span className="h-2 w-2 rounded-full bg-purple-500 animate-pulse shrink-0" />
-          <span className="font-bold text-purple-900 truncate">Platform Admin</span>
+          <span className="font-bold text-purple-900 truncate max-w-[160px]">{adminName}</span>
         </div>
 
         <Link
-          href="/"
-          className={cn(buttonVariants({ variant: "outline", size: "sm" }), "text-xs h-9 rounded-xl border-slate-200 font-semibold gap-1.5 bg-white hover:bg-slate-50 shadow-2xs text-slate-700")}
+          href="/settings/account"
+          aria-label="Admin Account Settings"
+          className="flex h-9 items-center gap-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 transition-colors"
         >
-          <ExternalLink className="h-3.5 w-3.5" />
-          <span>Seller App</span>
+          <Avatar className="size-6 rounded-md bg-purple-600 text-white font-bold text-[10px]">
+            <AvatarFallback className="rounded-md bg-purple-600 text-white">
+              {initials}
+            </AvatarFallback>
+          </Avatar>
+          <span className="hidden sm:inline">Account</span>
+          <User className="h-3.5 w-3.5 text-slate-400 sm:hidden" />
         </Link>
       </div>
     </header>

@@ -21,25 +21,46 @@ const REDACTED_KEYS = new Set([
   "confirmpassword",
   "newpassword",
   "currentpassword",
+  "oldpassword",
   "token",
   "accesstoken",
   "refreshtoken",
+  "idtoken",
+  "sessiontoken",
   "secret",
   "apikey",
   "authorization",
+  "clientsecret",
+  "webhooksecret",
+  "privatekey",
+  "passcode",
+  "otp",
+  "cookie",
 ]);
+
+function normalizeKeyForRedaction(key: string): string {
+  return key.toLowerCase().replace(/[-_]/g, "");
+}
+
+function sanitizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeValue(item));
+  }
+  if (typeof value === "object" && value !== null) {
+    return sanitizeMetadata(value as Record<string, unknown>);
+  }
+  return value;
+}
 
 function sanitizeMetadata(data?: Record<string, unknown> | null): Record<string, unknown> | undefined {
   if (!data) return undefined;
   const sanitized: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(data)) {
-    if (REDACTED_KEYS.has(key.toLowerCase())) {
+    if (REDACTED_KEYS.has(normalizeKeyForRedaction(key))) {
       sanitized[key] = "[REDACTED]";
-    } else if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-      sanitized[key] = sanitizeMetadata(value as Record<string, unknown>);
     } else {
-      sanitized[key] = value;
+      sanitized[key] = sanitizeValue(value);
     }
   }
 
