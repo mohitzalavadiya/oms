@@ -2952,4 +2952,262 @@ export async function reverseShipmentDispatch(
   }
 }
 
+export const PICKLIST_ELIGIBLE_SHIPMENT_STATUSES: readonly ShipmentInternalStatus[] = [
+  "PENDING",
+  "PARTIALLY_PACKED",
+  "PACKED",
+  "READY_TO_DISPATCH",
+];
+
+export interface PicklistSkuLineSummary {
+  skuKey: string;
+  internalSku: string | null;
+  externalSku: string;
+  title: string | null;
+  allocatedQty: number;
+  packedQty: number;
+  remainingToPackQty: number;
+  shipmentCount: number;
+}
+
+export interface PicklistShipmentEntry {
+  shipmentId: string;
+  orderId: string;
+  externalOrderId: string;
+  channel: string;
+  internalStatus: ShipmentInternalStatus;
+  isReady: boolean;
+  allocatedQty: number;
+  packedQty: number;
+  createdAt: Date;
+}
+
+export interface WorkspacePicklistBatch {
+  pickBatchId: string;
+  workspaceId: string;
+  warehouseId: string;
+  warehouseCode: string;
+  warehouseName: string;
+  internalStatus: ShipmentInternalStatus;
+  shipmentCount: number;
+  totalAllocatedQty: number;
+  totalPackedQty: number;
+  totalRemainingToPackQty: number;
+  shipments: PicklistShipmentEntry[];
+  skuLines: PicklistSkuLineSummary[];
+}
+
+export function buildPicklistBatchesFromShipments(
+  workspaceId: string,
+  shipments: Array<{
+    id: string;
+    orderId: string;
+    warehouseId: string;
+    internalStatus: ShipmentInternalStatus;
+    readinessVersion: number;
+    readyVersion: number | null;
+    readyAt: Date | null;
+    createdAt: Date;
+    warehouse: { id: string; code: string; name: string };
+    order: { id: string; externalOrderId: string; channel: string };
+    items: Array<{
+      allocatedQty: number;
+      packedQty: number;
+      orderItem: {
+        externalSku: string;
+        title: string | null;
+        productVariant: { internalSku: string; title: string | null } | null;
+      };
+    }>;
+  }>
+): WorkspacePicklistBatch[] {
+  const groups = new Map<
+    string,
+    {
+      warehouseId: string;
+      warehouseCode: string;
+      warehouseName: string;
+      internalStatus: ShipmentInternalStatus;
+      shipments: PicklistShipmentEntry[];
+      skuMap: Map<
+        string,
+        {
+          skuKey: string;
+          internalSku: string | null;
+          externalSku: string;
+          title: string | null;
+          allocatedQty: number;
+          packedQty: number;
+          remainingToPackQty: number;
+          shipmentIds: Set<string>;
+        }
+      >;
+    }
+  >();
+
+  for (const s of shipments) {
+    if (!PICKLIST_ELIGIBLE_SHIPMENT_STATUSES.includes(s.internalStatus)) {
+      continue;
+    }
+    const batchId = `${s.warehouseId}__${s.internalStatus}`;
+    let group = groups.get(batchId);
+    if (!group) {
+      group = {
+        warehouseId: s.warehouse.id,
+        warehouseCode: s.warehouse.code,
+        warehouseName: s.warehouse.name,
+        internalStatus: s.internalStatus,
+        shipments: [],
+        skuMap: new Map(),
+      };
+      groups.set(batchId, group);
+    }
+
+    let shipAllocated = 0;
+    let shipPacked = 0;
+    for (const item of s.items) {
+      shipAllocated += item.allocatedQty;
+      shipPacked += item.packedQty;
+      const internalSku = item.orderItem.productVariant?.internalSku ?? null;
+      const skuKey = internalSku ?? item.orderItem.externalSku;
+      const existingSku = group.skuMap.get(skuKey);
+      const rem = Math.max(0, item.allocatedQty - item.packedQty);
+      if (existingSku) {
+        existingSku.allocatedQty += item.allocatedQty;
+        existingSku.packedQty += item.packedQty;
+        existingSku.remainingToPackQty += rem;
+        existingSku.shipmentIds.add(s.id);
+      } else {
+        group.skuMap.set(skuKey, {
+          skuKey,
+          internalSku,
+          externalSku: item.orderItem.externalSku,
+          title:
+            item.orderItem.productVariant?.title ??
+            item.orderItem.title ??
+            null,
+          allocatedQty: item.allocatedQty,
+          packedQty: item.packedQty,
+          remainingToPackQty: rem,
+          shipmentIds: new Set([s.id]),
+        });
+      }
+    }
+
+    group.shipments.push({
+      shipmentId: s.id,
+      orderId: s.order.id,
+      externalOrderId: s.order.externalOrderId,
+      channel: s.order.channel,
+      internalStatus: s.internalStatus,
+      isReady: isShipmentReady(s),
+      allocatedQty: shipAllocated,
+      packedQty: shipPacked,
+      createdAt: s.createdAt,
+    });
+  }
+
+  const batches: WorkspacePicklistBatch[] = [];
+  for (const [pickBatchId, g] of groups.entries()) {
+    const skuLines: PicklistSkuLineSummary[] = Array.from(g.skuMap.values())
+      .map((entry) => ({
+        skuKey: entry.skuKey,
+        internalSku: entry.internalSku,
+        externalSku: entry.externalSku,
+        title: entry.title,
+        allocatedQty: entry.allocatedQty,
+        packedQty: entry.packedQty,
+        remainingToPackQty: entry.remainingToPackQty,
+        shipmentCount: entry.shipmentIds.size,
+      }))
+      .sort((a, b) => a.skuKey.localeCompare(b.skuKey));
+
+    const totalAllocatedQty = g.shipments.reduce((acc, s) => acc + s.allocatedQty, 0);
+    const totalPackedQty = g.shipments.reduce((acc, s) => acc + s.packedQty, 0);
+    batches.push({
+      pickBatchId,
+      workspaceId,
+      warehouseId: g.warehouseId,
+      warehouseCode: g.warehouseCode,
+      warehouseName: g.warehouseName,
+      internalStatus: g.internalStatus,
+      shipmentCount: g.shipments.length,
+      totalAllocatedQty,
+      totalPackedQty,
+      totalRemainingToPackQty: Math.max(0, totalAllocatedQty - totalPackedQty),
+      shipments: g.shipments,
+      skuLines,
+    });
+  }
+
+  return batches.sort((a, b) => a.pickBatchId.localeCompare(b.pickBatchId));
+}
+
+/**
+ * Groups workspace `Shipment` records (`PENDING`..`READY_TO_DISPATCH`) into picklist batches
+ * by `(warehouseId, internalStatus)` without introducing a separate `Picklist` table.
+ */
+export async function listWorkspacePicklistBatches(
+  ctx: TenantContext,
+  options: { warehouseId?: string; limit?: number } = {}
+): Promise<WorkspacePicklistBatch[]> {
+  const tenantCtx = requireServiceTenantContext(ctx);
+  const take = Math.min(Math.max(options.limit ?? 200, 1), 500);
+  const warehouseId =
+    options.warehouseId !== undefined
+      ? requireNonEmptyId(options.warehouseId, "warehouseId")
+      : undefined;
+
+  const shipments = await prisma.shipment.findMany({
+    where: {
+      workspaceId: tenantCtx.workspaceId,
+      ...(warehouseId ? { warehouseId } : {}),
+      internalStatus: { in: [...PICKLIST_ELIGIBLE_SHIPMENT_STATUSES] },
+    },
+    include: {
+      warehouse: {
+        select: { id: true, code: true, name: true },
+      },
+      order: {
+        select: { id: true, externalOrderId: true, channel: true },
+      },
+      items: {
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        include: {
+          orderItem: {
+            select: {
+              externalSku: true,
+              title: true,
+              productVariant: {
+                select: { internalSku: true, title: true },
+              },
+            },
+          },
+        },
+      },
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take,
+  });
+
+  return buildPicklistBatchesFromShipments(tenantCtx.workspaceId, shipments);
+}
+
+export async function getWorkspacePicklistBatchById(
+  ctx: TenantContext,
+  pickBatchId: string
+): Promise<WorkspacePicklistBatch> {
+  const tenantCtx = requireServiceTenantContext(ctx);
+  const normalizedId = requireNonEmptyId(pickBatchId, "pickBatchId");
+  const batches = await listWorkspacePicklistBatches(tenantCtx, { limit: 500 });
+  const found = batches.find((b) => b.pickBatchId === normalizedId);
+  if (!found) {
+    throw new DomainNotFoundError(
+      "Picklist batch was not found in this workspace",
+      "PICKLIST_BATCH_NOT_FOUND"
+    );
+  }
+  return found;
+}
+
 export { computeShipmentInternalStatus, isShipmentReady };

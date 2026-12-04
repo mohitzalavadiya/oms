@@ -5,6 +5,7 @@ export {
   DomainConflictError,
   InsufficientInventoryError,
   InvalidInventoryInvariantError,
+  ProviderUnavailableError,
   type DomainErrorCode,
   type WorkspaceWarehouseRecord,
 } from "./errors";
@@ -42,10 +43,15 @@ export {
   adjustSafetyStock,
   getInventoryBalance,
   listInventoryMovements,
+  listWorkspaceInventoryBalances,
+  deriveInventoryStockStatus,
   reconcileInventoryBalance,
   type AppliedMovementResult,
   type BucketReconciliationEntry,
   type InventoryReconciliationReport,
+  type InventoryStockStatus,
+  type ListWorkspaceInventoryBalancesOptions,
+  type WorkspaceInventoryBalanceRecord,
 } from "./inventory-ledger.service";
 
 export {
@@ -85,6 +91,13 @@ export {
   markShipmentReadyToDispatch,
   dispatchShipment,
   reverseShipmentDispatch,
+  PICKLIST_ELIGIBLE_SHIPMENT_STATUSES,
+  buildPicklistBatchesFromShipments,
+  listWorkspacePicklistBatches,
+  getWorkspacePicklistBatchById,
+  type PicklistSkuLineSummary,
+  type PicklistShipmentEntry,
+  type WorkspacePicklistBatch,
 } from "./shipment.service";
 
 export {
@@ -162,3 +175,67 @@ export {
   type AdminRedactedWebhookEventSummary,
   type AdminRedactedAuditLogSummary,
 } from "./admin.service";
+
+export { CredentialVaultError } from "../security/aad";
+export {
+  persistEncryptedCredentialForAccount,
+  completeEncryptedTokenRefreshPersistence,
+  reencryptCredentialWithActiveKey,
+  evaluateKeyVersionRetirementReadiness,
+  type RedactedCredentialRecord,
+  type PersistEncryptedCredentialInput,
+  type PersistEncryptedCredentialResult,
+  type CompleteEncryptedTokenRefreshInput,
+  type ReencryptCredentialInput,
+  type ReencryptCredentialResult,
+  type EvaluateKeyRetirementInput,
+  type KeyVersionRetirementEvaluation,
+} from "./credential-vault.service";
+
+export {
+  CRON_SYNC_TRIGGER_BUCKET_TYPE,
+  CRON_SYNC_TRIGGER_BUCKET_KEY,
+  SYNC_WAKEUP_NOTIFY_CHANNEL,
+  DEFAULT_CRON_TRIGGER_COOLDOWN_MS,
+  triggerSyncWorkerWakeup,
+  handleCronSyncTriggerHttpRequest,
+  type TriggerSyncWorkerWakeupInput,
+  type TriggerSyncWorkerWakeupResult,
+  type CronHttpHandlerResult,
+} from "./cron-trigger.service";
+
+export {
+  listWorkspaceMarketplaceConnections,
+  getWorkspaceMarketplaceConnection,
+  connectOrReconnectMarketplaceAccount,
+  disconnectMarketplaceAccount,
+  setMarketplaceAccountSyncEnabled,
+  type RedactedCredentialMetadata,
+  type RedactedSyncJobSummary,
+  type RedactedMarketplaceConnectionAccount,
+  type ListWorkspaceMarketplaceConnectionsResult,
+  type GetWorkspaceMarketplaceConnectionResult,
+  type DisconnectMarketplaceAccountResult,
+  type SetMarketplaceAccountSyncEnabledResult,
+} from "./marketplace-connection.service";
+
+export {
+  getWorkspaceDashboardSummary,
+  buildWorkspaceDashboardSummary,
+  type DashboardChannelSummary,
+  type DashboardRecentOrder,
+  type WorkspaceDashboardSummary,
+} from "./dashboard.service";
+
+export {
+  MEESHO_MANUAL_EXTERNAL_SELLER_ID,
+  DEFAULT_MEESHO_COLUMN_MAPPING,
+  DEFAULT_MEESHO_IMPORT_OPTIONS,
+  getMeeshoManualImportProfile,
+  ensureMeeshoManualImportProfile,
+  commitMeeshoOrderImport,
+  type MeeshoManualImportProfileRecord,
+  type EnsureMeeshoManualProfileResult,
+  type CommitMeeshoOrderImportInput,
+  type CommitMeeshoOrderImportResult,
+} from "./meesho-import.service";

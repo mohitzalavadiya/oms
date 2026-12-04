@@ -54,7 +54,9 @@ export type ContextAuthorizationErrorCode =
   | "CROSS_TENANT_ACCESS_DENIED"
   | "MISSING_TENANT_SCOPE"
   | "SYSTEM_ACCOUNT_NOT_FOUND"
-  | "SYSTEM_ACCOUNT_INELIGIBLE";
+  | "SYSTEM_ACCOUNT_INELIGIBLE"
+  | "WORKER_RUNTIME_REQUIRED"
+  | "WORKER_ID_MISMATCH";
 
 export class ContextAuthorizationError extends Error {
   readonly code: ContextAuthorizationErrorCode;
@@ -815,4 +817,70 @@ export function assertSystemAccountEligibleForOutboundSyncInternal(
   }
 
   return resolved;
+}
+
+export interface WorkerExecutionContext {
+  readonly kind: "INTERNAL_WORKER";
+  readonly workerId: string;
+}
+
+const VERIFIED_INTERNAL_WORKER_CONTEXTS = new WeakSet<object>();
+
+/**
+ * Package-internal worker context minter (Phase 3.3 Batch 2).
+ *
+ * Strictly NOT exported from `transactions/index.ts`, `@oms/database`, or `@oms/database/server-auth`.
+ * Exposed solely via `@oms/database/worker-internal` and requires `OMS_WORKER_RUNTIME === "1"`.
+ */
+export function mintInternalWorkerContextInternal(input: {
+  workerId: string;
+}): WorkerExecutionContext {
+  if (process.env.OMS_WORKER_RUNTIME !== "1") {
+    throw new ContextAuthorizationError(
+      "WORKER_RUNTIME_REQUIRED",
+      "SECURITY_VIOLATION: Internal worker context requires OMS_WORKER_RUNTIME=1",
+      403
+    );
+  }
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new ContextAuthorizationError(
+      "INVALID_CONTEXT_PROVENANCE",
+      "SECURITY_VIOLATION: Worker context input must be a plain object",
+      403
+    );
+  }
+  const workerId = assertNonEmptyIdentifier(input.workerId, "workerId");
+  const ctx: WorkerExecutionContext = Object.freeze({
+    kind: "INTERNAL_WORKER",
+    workerId,
+  });
+  VERIFIED_INTERNAL_WORKER_CONTEXTS.add(ctx);
+  return ctx;
+}
+
+export function isWorkerExecutionContext(ctx: unknown): ctx is WorkerExecutionContext {
+  return (
+    typeof ctx === "object" &&
+    ctx !== null &&
+    VERIFIED_INTERNAL_WORKER_CONTEXTS.has(ctx) &&
+    (ctx as WorkerExecutionContext).kind === "INTERNAL_WORKER"
+  );
+}
+
+export function assertWorkerExecutionContext(ctx: unknown): WorkerExecutionContext {
+  if (!isWorkerExecutionContext(ctx)) {
+    if (isTenantContext(ctx) || isPlatformAdminContext(ctx)) {
+      throw new ContextAuthorizationError(
+        "CONTEXT_KIND_MISMATCH",
+        "SECURITY_VIOLATION: Internal worker execution requires WorkerExecutionContext",
+        403
+      );
+    }
+    throw new ContextAuthorizationError(
+      "INVALID_CONTEXT_PROVENANCE",
+      "SECURITY_VIOLATION: Unverified or forged WorkerExecutionContext",
+      403
+    );
+  }
+  return ctx;
 }

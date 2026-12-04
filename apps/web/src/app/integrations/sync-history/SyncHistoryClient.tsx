@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
-import { RefreshCw, ArrowLeft, Activity, CheckCircle2, Zap, AlertTriangle, ArrowRight } from "lucide-react";
+import { ArrowLeft, Activity, CheckCircle2, Clock, AlertTriangle, ArrowRight } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { ContentContainer } from "@/components/shared/ContentContainer";
@@ -13,21 +13,15 @@ import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import type { SerializedSyncHistoryJob } from "../types";
 
-interface SyncJobRecord {
-  id: string;
-  jobId: string;
-  channel: "AMAZON" | "FLIPKART" | "MEESHO";
-  syncType: "ORDER_SYNC" | "INVENTORY_PUSH" | "LISTING_SYNC" | "SHIPMENT_SYNC" | "TOKEN_REFRESH";
-  recordsCount: number;
-  durationMs: number;
-  triggerSource: "WEBHOOK" | "SCHEDULED_CRON" | "MANUAL_DISPATCH";
-  status: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
-  timestamp: string;
+interface SyncHistoryClientProps {
+  jobs: readonly SerializedSyncHistoryJob[];
 }
 
 const SYNC_STATUS_TABS = [
   { id: "all", label: "All Sync Jobs" },
+  { id: "TOKEN_REFRESH", label: "Token Refresh" },
   { id: "ORDER_SYNC", label: "Order Sync" },
   { id: "INVENTORY_PUSH", label: "Inventory Push" },
   { id: "LISTING_SYNC", label: "Listing Sync" },
@@ -35,70 +29,119 @@ const SYNC_STATUS_TABS = [
   { id: "FAILED", label: "Failed" },
 ];
 
-export default function SyncHistoryClient() {
+function formatDuration(startedAt: string | null, completedAt: string | null): string {
+  if (!startedAt || !completedAt) {
+    return "—";
+  }
+  const ms = new Date(completedAt).getTime() - new Date(startedAt).getTime();
+  if (!Number.isFinite(ms) || ms < 0) {
+    return "—";
+  }
+  if (ms < 1000) {
+    return `${ms}ms`;
+  }
+  return `${(ms / 1000).toFixed(2)}s`;
+}
+
+export default function SyncHistoryClient({ jobs }: SyncHistoryClientProps) {
   const [activeTab, setActiveTab] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedChannel, setSelectedChannel] = useState("all");
   const [selectedStatus, setSelectedStatus] = useState("all");
 
-  const syncColumns: ColumnDef<SyncJobRecord>[] = [
+  const stats = useMemo(() => {
+    let completed = 0;
+    let active = 0;
+    let failedOrCancelled = 0;
+    for (const job of jobs) {
+      if (job.status === "COMPLETED") completed += 1;
+      else if (job.status === "QUEUED" || job.status === "RUNNING") active += 1;
+      else if (job.status === "FAILED" || job.status === "CANCELLED") failedOrCancelled += 1;
+    }
+    return {
+      total: jobs.length,
+      completed,
+      active,
+      failedOrCancelled,
+    };
+  }, [jobs]);
+
+  const filteredJobs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return jobs.filter((job) => {
+      if (activeTab === "FAILED") {
+        if (job.status !== "FAILED") return false;
+      } else if (activeTab !== "all" && job.jobType !== activeTab) {
+        return false;
+      }
+      if (selectedChannel !== "all" && job.channel !== selectedChannel) {
+        return false;
+      }
+      if (selectedStatus !== "all" && job.status !== selectedStatus) {
+        return false;
+      }
+      if (q) {
+        const hay = `${job.id} ${job.displayName ?? ""} ${job.jobType} ${job.lastError ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [jobs, activeTab, searchQuery, selectedChannel, selectedStatus]);
+
+  const syncColumns: ColumnDef<SerializedSyncHistoryJob>[] = [
     {
-      header: "Job Execution ID",
-      accessorKey: "jobId",
+      header: "Job ID",
+      accessorKey: "id",
       cell: (row) => (
         <div className="font-mono text-xs font-semibold text-primary">
-          {row.jobId}
+          {row.id}
         </div>
       ),
     },
     {
-      header: "Channel",
+      header: "Channel / Account",
       accessorKey: "channel",
       cell: (row) => (
-        <span className="text-xs font-medium text-foreground">
-          {row.channel === "AMAZON" ? "Amazon" : row.channel === "FLIPKART" ? "Flipkart" : "Meesho"}
+        <div className="text-xs">
+          <span className="font-medium text-foreground block">
+            {row.channel === "AMAZON"
+              ? "Amazon India"
+              : row.channel === "FLIPKART"
+              ? "Flipkart"
+              : row.channel === "MEESHO"
+              ? "Meesho"
+              : "—"}
+          </span>
+          {row.displayName && (
+            <span className="text-[11px] text-muted-foreground">{row.displayName}</span>
+          )}
+        </div>
+      ),
+    },
+    {
+      header: "Job Type",
+      accessorKey: "jobType",
+      cell: (row) => (
+        <span className="text-xs font-medium text-foreground">{row.jobType}</span>
+      ),
+    },
+    {
+      header: "Attempts",
+      accessorKey: "attempts",
+      cell: (row) => (
+        <span className="font-mono text-xs text-foreground">
+          {row.attempts}/{row.maxAttempts}
         </span>
       ),
     },
     {
-      header: "Job Scope",
-      accessorKey: "syncType",
-      cell: (row) => {
-        const labels: Record<string, string> = {
-          ORDER_SYNC: "Order Sync",
-          INVENTORY_PUSH: "Inventory Push",
-          LISTING_SYNC: "Listing Sync",
-          SHIPMENT_SYNC: "Shipment Sync",
-          TOKEN_REFRESH: "Token Refresh",
-        };
-        return <span className="text-xs font-medium text-foreground">{labels[row.syncType] || row.syncType}</span>;
-      },
-    },
-    {
-      header: "Payload Records",
-      accessorKey: "recordsCount",
+      header: "Duration",
+      accessorKey: "completedAt",
       cell: (row) => (
-        <span className="font-mono text-xs text-foreground">{row.recordsCount} items</span>
+        <span className="font-mono text-xs text-muted-foreground">
+          {formatDuration(row.startedAt, row.completedAt)}
+        </span>
       ),
-    },
-    {
-      header: "Latency",
-      accessorKey: "durationMs",
-      cell: (row) => (
-        <span className="font-mono text-xs text-muted-foreground">{row.durationMs}ms</span>
-      ),
-    },
-    {
-      header: "Trigger Origin",
-      accessorKey: "triggerSource",
-      cell: (row) => {
-        const labels: Record<string, string> = {
-          WEBHOOK: "Inbound Webhook",
-          SCHEDULED_CRON: "Automated Polling",
-          MANUAL_DISPATCH: "User Triggered",
-        };
-        return <span className="text-xs text-muted-foreground">{labels[row.triggerSource] || row.triggerSource}</span>;
-      },
     },
     {
       header: "Status",
@@ -116,10 +159,21 @@ export default function SyncHistoryClient() {
       },
     },
     {
-      header: "Timestamp",
-      accessorKey: "timestamp",
+      header: "Scheduled At",
+      accessorKey: "scheduledAt",
       cell: (row) => (
-        <span className="font-mono text-xs text-muted-foreground">{row.timestamp}</span>
+        <span className="font-mono text-xs text-muted-foreground">
+          {new Date(row.scheduledAt).toLocaleString()}
+        </span>
+      ),
+    },
+    {
+      header: "Last Error",
+      accessorKey: "lastError",
+      cell: (row) => (
+        <span className="text-xs text-muted-foreground truncate max-w-[220px] block">
+          {row.lastError ?? "—"}
+        </span>
       ),
     },
   ];
@@ -128,8 +182,8 @@ export default function SyncHistoryClient() {
     <AppShell>
       <ContentContainer>
         <PageHeader
-          title="Marketplace Synchronization Audit Log"
-          description="Real-time timeline of API requests, webhook deliveries, inventory synchronization payloads, and rate limit telemetry."
+          title="Marketplace Sync History"
+          description="Workspace-scoped marketplace synchronization jobs, execution attempts, durations, and redacted diagnostics."
           breadcrumbs={[
             { label: "Dashboard", href: "/" },
             { label: "Integrations", href: "/integrations" },
@@ -143,44 +197,38 @@ export default function SyncHistoryClient() {
                   Back to Integrations
                 </Link>
               </Button>
-              <Button size="sm" variant="outline" disabled className="text-muted-foreground">
-                <RefreshCw className="mr-2 h-3.5 w-3.5" />
-                Trigger Sync (Phase 3)
-              </Button>
             </div>
           }
         />
 
         <div className="space-y-6">
-          {/* Sync Telemetry Metrics */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <StatCard
-              title="Sync Jobs (24h)"
-              value="0"
-              description="Total API dispatches recorded"
+              title="Total Sync Jobs"
+              value={String(stats.total)}
+              description="Recent workspace sync jobs"
               icon={Activity}
             />
             <StatCard
-              title="Execution Success"
-              value="100%"
-              description="Zero critical pipeline errors"
+              title="Completed"
+              value={String(stats.completed)}
+              description="Finished successfully"
               icon={CheckCircle2}
             />
             <StatCard
-              title="Average Latency"
-              value="0ms"
-              description="Payload round-trip response"
-              icon={Zap}
+              title="Queued / Running"
+              value={String(stats.active)}
+              description="Pending or active execution"
+              icon={Clock}
             />
             <StatCard
-              title="Rate Throttled (429)"
-              value="0"
-              description="Handled with exponential backoff"
+              title="Failed / Cancelled"
+              value={String(stats.failedOrCancelled)}
+              description="Requires inspection or disconnected"
               icon={AlertTriangle}
             />
           </div>
 
-          {/* Status Navigation Tabs */}
           <div className="flex border-b border-border overflow-x-auto gap-1">
             {SYNC_STATUS_TABS.map((tab) => (
               <button
@@ -198,9 +246,8 @@ export default function SyncHistoryClient() {
             ))}
           </div>
 
-          {/* Search and Filter Bar */}
           <SearchFilterBar
-            searchPlaceholder="Search audit log by Job ID, Payload SKU, or Error Message..."
+            searchPlaceholder="Search sync history by Job ID, Account Name, Job Type, or Error..."
             searchValue={searchQuery}
             onSearchChange={setSearchQuery}
             selectedChannel={selectedChannel}
@@ -216,15 +263,13 @@ export default function SyncHistoryClient() {
             ]}
           />
 
-          {/* Operational DataTable */}
-          <DataTable<SyncJobRecord>
+          <DataTable<SerializedSyncHistoryJob>
             columns={syncColumns}
-            data={[]}
-            emptyMessage="No marketplace sync jobs run yet"
-            emptyDescription="Sync jobs will record execution timelines, payload counts, latency, and response status codes once your marketplace accounts are connected."
+            data={[...filteredJobs]}
+            emptyMessage="No marketplace sync jobs recorded"
+            emptyDescription="Sync job history will appear here when workspace marketplace jobs are queued or executed."
           />
 
-          {/* Sync Engine Architecture Card */}
           <Card>
             <CardHeader>
               <div className="flex items-center justify-between">
@@ -233,9 +278,9 @@ export default function SyncHistoryClient() {
                     <Activity className="h-4.5 w-4.5" />
                   </div>
                   <div>
-                    <CardTitle>Sync Dispatcher & Channel Telemetry Engine</CardTitle>
+                    <CardTitle>Background Sync Execution Policy</CardTitle>
                     <CardDescription>
-                      Fault-tolerant background sync queues with jittered exponential backoff and payload replay.
+                      Jobs execute in the isolated background worker using fenced leases and exponential retry backoff.
                     </CardDescription>
                   </div>
                 </div>
@@ -248,29 +293,23 @@ export default function SyncHistoryClient() {
               </div>
             </CardHeader>
             <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                 <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                  <span className="font-semibold text-foreground block mb-1">Microsecond Audit Trails</span>
+                  <span className="font-semibold text-foreground block mb-1">Redacted Diagnostics</span>
                   <span className="text-muted-foreground leading-relaxed">
-                    Captures full HTTP request headers, response payload bodies, and network timing for Amazon SP-API and Flipkart endpoints.
+                    Job diagnostics never expose OAuth tokens, client secrets, or encrypted credential payloads.
                   </span>
                 </div>
                 <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                  <span className="font-semibold text-foreground block mb-1">Adaptive Rate Throttling</span>
+                  <span className="font-semibold text-foreground block mb-1">Lease-Fenced Worker</span>
                   <span className="text-muted-foreground leading-relaxed">
-                    Dynamically respects Amazon leaky-bucket token quotas and Flipkart rate limits to prevent account suspension.
+                    Each job execution is protected by PostgreSQL row locks and monotonic lease generations.
                   </span>
                 </div>
                 <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                  <span className="font-semibold text-foreground block mb-1">Dead-Letter Queue (DLQ)</span>
+                  <span className="font-semibold text-foreground block mb-1">Dormant Adapter Safety</span>
                   <span className="text-muted-foreground leading-relaxed">
-                    Isolates corrupt or schema-invalid payloads without blocking downstream order processing pipelines.
-                  </span>
-                </div>
-                <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                  <span className="font-semibold text-foreground block mb-1">Token Expiration Sentinel</span>
-                  <span className="text-muted-foreground leading-relaxed">
-                    Monitors OAuth refresh token lifespans and alerts 7 days before authorization credentials expire.
+                    Future adapter jobs remain safely queued until channel authentication and adapters are enabled.
                   </span>
                 </div>
               </div>

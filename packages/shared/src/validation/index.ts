@@ -1164,6 +1164,28 @@ export const adminListAuditLogsSchema = createStrictDtoSchema({
   offset: paginationOffsetField,
 });
 
+export const getMarketplaceConnectionSchema = createStrictDtoSchema({
+  marketplaceAccountId: nonEmptyIdentifierValidation("marketplaceAccountId"),
+});
+
+export const connectMarketplaceAccountSchema = createStrictDtoSchema({
+  channel: marketplaceChannelField,
+  displayName: Yup.string().trim().min(1).max(120).optional(),
+  externalSellerId: Yup.string().trim().min(1).max(128).optional(),
+  externalShopId: Yup.string().trim().min(1).max(128).nullable().optional(),
+});
+
+export const disconnectMarketplaceAccountSchema = createStrictDtoSchema({
+  marketplaceAccountId: nonEmptyIdentifierValidation("marketplaceAccountId"),
+  reason: Yup.string().trim().min(1).max(300).optional(),
+});
+
+export const setMarketplaceSyncEnabledSchema = createStrictDtoSchema({
+  marketplaceAccountId: nonEmptyIdentifierValidation("marketplaceAccountId"),
+  syncEnabled: Yup.boolean().strict(true).required("syncEnabled is required"),
+  reason: Yup.string().trim().min(1).max(300).optional(),
+});
+
 // ------------------------------------------------------------------------------
 // Pre-3.3 Hardening: Safe Internal Redirects & Partial Settings Update Contracts
 // ------------------------------------------------------------------------------
@@ -1447,3 +1469,107 @@ export async function extractPartialBusinessProfileUpdate(rawInput: unknown): Pr
     dateFormat?: string;
   };
 }
+
+const optionalCsvHeaderField = Yup.string().trim().min(1).max(120).nullable().optional();
+const requiredCsvHeaderField = (label: string) =>
+  Yup.string().trim().min(1, `${label} column mapping is required`).max(120).required(`${label} column mapping is required`);
+
+const stringRecordOfEnum = <T extends string>(
+  allowedValues: readonly T[],
+  label: string
+) =>
+  Yup.mixed<Record<string, T>>()
+    .optional()
+    .test(
+      `${label}-record`,
+      `${label} must be a plain object mapping strings to ${allowedValues.join(", ")}`,
+      (val) => {
+        if (val === undefined) return true;
+        if (!isPlainRecord(val)) return false;
+        const entries = Object.entries(val);
+        if (entries.length > 50) return false;
+        return entries.every(
+          ([k, v]) =>
+            typeof k === "string" &&
+            k.trim().length > 0 &&
+            k.length <= 100 &&
+            typeof v === "string" &&
+            (allowedValues as readonly string[]).includes(v)
+        );
+      }
+    );
+
+export const meeshoColumnMappingSchema = createStrictDtoSchema({
+  externalOrderId: requiredCsvHeaderField("externalOrderId"),
+  externalLineKey: optionalCsvHeaderField,
+  externalSku: requiredCsvHeaderField("externalSku"),
+  title: optionalCsvHeaderField,
+  quantity: requiredCsvHeaderField("quantity"),
+  unitPrice: optionalCsvHeaderField,
+  lineTotal: optionalCsvHeaderField,
+  itemDiscountAmount: optionalCsvHeaderField,
+  itemTaxAmount: optionalCsvHeaderField,
+  subtotalAmount: optionalCsvHeaderField,
+  discountAmount: optionalCsvHeaderField,
+  taxAmount: optionalCsvHeaderField,
+  shippingAmount: optionalCsvHeaderField,
+  totalAmount: optionalCsvHeaderField,
+  paymentMethod: requiredCsvHeaderField("paymentMethod"),
+  codCollectedAmount: optionalCsvHeaderField,
+  orderedAt: requiredCsvHeaderField("orderedAt"),
+  orderStatus: optionalCsvHeaderField,
+  customerName: optionalCsvHeaderField,
+  shippingAddress: optionalCsvHeaderField,
+  shippingCity: optionalCsvHeaderField,
+  shippingState: optionalCsvHeaderField,
+  shippingPincode: optionalCsvHeaderField,
+}).test(
+  "price-or-total-mapped",
+  "Either unitPrice or lineTotal column must be mapped",
+  (val) => val === undefined || Boolean(val && (val.unitPrice || val.lineTotal))
+);
+
+export const meeshoImportOptionsSchema = createStrictDtoSchema({
+  lineKeyStrategy: Yup.string()
+    .oneOf(["EXPLICIT_COLUMN", "EXTERNAL_SKU_UNIQUE"], "Invalid lineKeyStrategy")
+    .required("lineKeyStrategy is required"),
+  dateFormat: Yup.string()
+    .oneOf(["AUTO_IST", "DD_MM_YYYY_IST", "ISO_8601"], "Invalid dateFormat")
+    .optional(),
+  paymentMethodMap: stringRecordOfEnum(["PREPAID", "COD"] as const, "paymentMethodMap"),
+  statusMap: stringRecordOfEnum(
+    [
+      "PENDING",
+      "CONFIRMED",
+      "PROCESSING",
+      "PACKED",
+      "SHIPPED",
+      "DELIVERED",
+      "CANCELLED",
+      "RTO",
+    ] as const,
+    "statusMap"
+  ),
+});
+
+export const meeshoAccountMetadataSchema = createStrictDtoSchema({
+  importMode: Yup.string().oneOf(["MANUAL_FILE"], "Invalid importMode").required(),
+  profileVersion: positiveSafeIntValidation("profileVersion"),
+  mappingProfile: meeshoColumnMappingSchema.required(),
+  importOptions: meeshoImportOptionsSchema.required(),
+  updatedAt: Yup.string().trim().max(64).optional(),
+}).test(
+  "metadata-max-bytes",
+  "Meesho profile metadata exceeds 16 KB limit",
+  (val) => {
+    if (!val) return false;
+    return new TextEncoder().encode(JSON.stringify(val)).byteLength <= 16 * 1024;
+  }
+);
+
+export const ensureMeeshoManualImportProfileInputSchema = createStrictDtoSchema({
+  displayName: Yup.string().trim().min(2).max(120).optional(),
+  expectedProfileVersion: positiveSafeIntValidation("expectedProfileVersion").optional(),
+  mappingProfile: meeshoColumnMappingSchema.notRequired().default(undefined),
+  importOptions: meeshoImportOptionsSchema.notRequired().default(undefined),
+});

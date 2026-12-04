@@ -36,6 +36,19 @@ const REDACTED_KEYS = new Set([
   "passcode",
   "otp",
   "cookie",
+  "setcookie",
+  "encryptedpayload",
+  "encryptionkey",
+  "masterkey",
+  "credentialencryptionkeys",
+  "ciphertext",
+  "ct",
+  "iv",
+  "authtag",
+  "tag",
+  "edek",
+  "lwarefreshtoken",
+  "appsecret",
 ]);
 
 function normalizeKeyForRedaction(key: string): string {

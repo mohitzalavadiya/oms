@@ -955,3 +955,133 @@ export interface AdminListAuditLogsInput {
   limit?: number;
   offset?: number;
 }
+
+export interface GetWorkspaceMarketplaceConnectionInput {
+  marketplaceAccountId: string;
+}
+
+export interface ConnectOrReconnectMarketplaceAccountInput {
+  channel: MarketplaceChannel;
+  displayName?: string;
+  externalSellerId?: string;
+  externalShopId?: string | null;
+}
+
+export interface DisconnectMarketplaceAccountInput {
+  marketplaceAccountId: string;
+  reason?: string;
+}
+
+export interface SetMarketplaceAccountSyncEnabledInput {
+  marketplaceAccountId: string;
+  syncEnabled: boolean;
+  reason?: string;
+}
+
+export type MeeshoLineKeyStrategy = "EXPLICIT_COLUMN" | "EXTERNAL_SKU_UNIQUE";
+export type MeeshoDateFormatMode = "AUTO_IST" | "DD_MM_YYYY_IST" | "ISO_8601";
+
+export interface MeeshoColumnMapping {
+  externalOrderId: string;
+  externalLineKey?: string | null;
+  externalSku: string;
+  title?: string | null;
+  quantity: string;
+  unitPrice?: string | null;
+  lineTotal?: string | null;
+  itemDiscountAmount?: string | null;
+  itemTaxAmount?: string | null;
+  subtotalAmount?: string | null;
+  discountAmount?: string | null;
+  taxAmount?: string | null;
+  shippingAmount?: string | null;
+  totalAmount?: string | null;
+  paymentMethod: string;
+  codCollectedAmount?: string | null;
+  orderedAt: string;
+  orderStatus?: string | null;
+  customerName?: string | null;
+  shippingAddress?: string | null;
+  shippingCity?: string | null;
+  shippingState?: string | null;
+  shippingPincode?: string | null;
+}
+
+export interface MeeshoImportOptions {
+  lineKeyStrategy: MeeshoLineKeyStrategy;
+  dateFormat?: MeeshoDateFormatMode;
+  paymentMethodMap?: Record<string, "PREPAID" | "COD">;
+  statusMap?: Record<string, OrderStatus>;
+}
+
+export interface MeeshoManualImportMetadata {
+  importMode: "MANUAL_FILE";
+  profileVersion: number;
+  mappingProfile: MeeshoColumnMapping;
+  importOptions: MeeshoImportOptions;
+  updatedAt?: string;
+}
+
+export interface EnsureMeeshoManualImportProfileInput {
+  displayName?: string;
+  expectedProfileVersion?: number;
+  mappingProfile?: MeeshoColumnMapping;
+  importOptions?: MeeshoImportOptions;
+}
+
+export interface MeeshoImportRowError {
+  rowNumber: number;
+  externalOrderId: string | null;
+  externalLineKey: string | null;
+  code: string;
+  message: string;
+}
+
+export interface MeeshoNormalizedOrderItemPreview {
+  externalLineKey: string;
+  externalSku: string;
+  title: string | null;
+  quantity: number;
+  unitPrice: string;
+  discountAmount: string;
+  taxAmount: string;
+  lineTotal: string;
+  currency: "INR";
+  mappedMarketplaceStatus: OrderStatus | null;
+}
+
+export interface MeeshoNormalizedOrderPreview {
+  externalOrderId: string;
+  paymentMethod: PaymentMethod;
+  codCollectionStatus: CodCollectionStatus;
+  currency: "INR";
+  subtotalAmount: string;
+  discountAmount: string;
+  taxAmount: string;
+  shippingAmount: string;
+  totalAmount: string;
+  codCollectedAmount: string;
+  customerName: string | null;
+  shippingAddressJson: Record<string, string> | null;
+  orderedAt: string;
+  mappedMarketplaceStatus: OrderStatus | null;
+  sourceRowNumbers: number[];
+  deduplicatedRowCount: number;
+  items: MeeshoNormalizedOrderItemPreview[];
+}
+
+export type MeeshoOrderCommitOutcomeStatus =
+  | "CREATED"
+  | "IDEMPOTENT_REPLAY"
+  | "CONFLICT"
+  | "INVALID_VARIANT"
+  | "VALIDATION_ERROR";
+
+export interface MeeshoOrderCommitOutcome {
+  externalOrderId: string;
+  status: MeeshoOrderCommitOutcomeStatus;
+  orderId: string | null;
+  itemCount: number;
+  code: string | null;
+  message: string;
+}

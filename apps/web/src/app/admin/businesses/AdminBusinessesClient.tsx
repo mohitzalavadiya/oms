@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { Building2, ArrowRight } from "lucide-react";
 import { PageHeader } from "@/components/shared/PageHeader";
@@ -9,20 +9,12 @@ import { SearchFilterBar } from "@/components/shared/SearchFilterBar";
 import { DataTable, type ColumnDef } from "@/components/shared/DataTable";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
+import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import type { SerializedAdminBusinessSummary } from "@/lib/admin/serializers";
 
-interface AdminBusinessRecord {
-  id: string;
-  workspaceId: string;
-  legalName: string;
-  slug: string;
-  ownerEmail: string;
-  gstin: string;
-  planTier: string;
-  channelCount: number;
-  status: "ACTIVE" | "SUSPENDED";
-  createdAt: string;
+interface AdminBusinessesClientProps {
+  initialBusinesses: SerializedAdminBusinessSummary[];
 }
 
 const BUSINESS_STATUS_TABS = [
@@ -31,12 +23,37 @@ const BUSINESS_STATUS_TABS = [
   { id: "SUSPENDED", label: "Suspended" },
 ];
 
-export default function AdminBusinessesClient() {
+export default function AdminBusinessesClient({
+  initialBusinesses,
+}: AdminBusinessesClientProps) {
   const [activeTab, setActiveTab] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedStatus, setSelectedStatus] = useState("all");
 
-  const businessColumns: ColumnDef<AdminBusinessRecord>[] = [
+  const filteredBusinesses = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return initialBusinesses.filter((row) => {
+      if (activeTab !== "all" && row.owner.status !== activeTab) {
+        return false;
+      }
+      if (selectedStatus !== "all" && row.owner.status !== selectedStatus) {
+        return false;
+      }
+      if (!query) {
+        return true;
+      }
+      return (
+        row.workspaceId.toLowerCase().includes(query) ||
+        row.name.toLowerCase().includes(query) ||
+        (row.legalName ?? "").toLowerCase().includes(query) ||
+        (row.gstin ?? "").toLowerCase().includes(query) ||
+        row.owner.email.toLowerCase().includes(query) ||
+        row.owner.fullName.toLowerCase().includes(query)
+      );
+    });
+  }, [initialBusinesses, activeTab, selectedStatus, searchQuery]);
+
+  const businessColumns: ColumnDef<SerializedAdminBusinessSummary>[] = [
     {
       header: "Workspace ID",
       accessorKey: "workspaceId",
@@ -49,54 +66,62 @@ export default function AdminBusinessesClient() {
       ),
     },
     {
-      header: "Business Legal Name",
-      accessorKey: "legalName",
+      header: "Business Name",
+      accessorKey: "name",
       cell: (row) => (
         <div>
-          <span className="text-xs font-medium text-foreground block">{row.legalName}</span>
-          <span className="text-[11px] text-muted-foreground font-mono">{row.slug}</span>
+          <span className="text-xs font-medium text-foreground block">
+            {row.legalName ?? row.name}
+          </span>
+          <span className="text-[11px] text-muted-foreground">{row.name}</span>
         </div>
       ),
     },
     {
       header: "Owner Account",
-      accessorKey: "ownerEmail",
+      accessorKey: "owner",
       cell: (row) => (
-        <span className="text-xs text-muted-foreground">{row.ownerEmail}</span>
+        <div>
+          <span className="text-xs font-medium text-foreground block">
+            {row.owner.fullName}
+          </span>
+          <span className="text-[11px] text-muted-foreground">{row.owner.email}</span>
+        </div>
       ),
     },
     {
-      header: "GSTIN",
+      header: "GSTIN / State",
       accessorKey: "gstin",
       cell: (row) => (
-        <span className="font-mono text-xs text-foreground font-medium">{row.gstin || "—"}</span>
+        <div>
+          <span className="font-mono text-xs text-foreground font-medium block">
+            {row.gstin ?? "—"}
+          </span>
+          <span className="text-[11px] text-muted-foreground">{row.state ?? "—"}</span>
+        </div>
       ),
     },
     {
-      header: "Plan Tier",
-      accessorKey: "planTier",
+      header: "Usage",
+      accessorKey: "counts",
       cell: (row) => (
-        <span className="text-xs text-foreground">{row.planTier}</span>
+        <span className="font-mono text-xs text-muted-foreground">
+          {row.counts.marketplaceAccounts} accts · {row.counts.orders} orders ·{" "}
+          {row.counts.syncJobs} jobs
+        </span>
       ),
     },
     {
-      header: "Marketplaces",
-      accessorKey: "channelCount",
-      cell: (row) => (
-        <span className="font-mono text-xs text-muted-foreground">{row.channelCount} / 3</span>
-      ),
-    },
-    {
-      header: "Tenant Status",
-      accessorKey: "status",
+      header: "Owner Status",
+      accessorKey: "owner",
       cell: (row) => {
         const variant =
-          row.status === "ACTIVE"
+          row.owner.status === "ACTIVE"
             ? "success"
-            : row.status === "SUSPENDED"
+            : row.owner.status === "SUSPENDED"
             ? "destructive"
             : "warning";
-        return <StatusBadge status={row.status} variant={variant} />;
+        return <StatusBadge status={row.owner.status} variant={variant} />;
       },
     },
     {
@@ -117,22 +142,14 @@ export default function AdminBusinessesClient() {
     <ContentContainer>
       <PageHeader
         title="Businesses & Workspaces"
-        description="Directory of registered merchant workspaces across the multi-tenant SaaS platform. Audit tenant health, business verification, and plan quotas."
+        description="Directory of registered merchant workspaces across the multi-tenant platform. Inspect tenant details and govern business owner status."
         breadcrumbs={[
           { label: "Platform Admin", href: "/admin" },
           { label: "Businesses" },
         ]}
-        actions={
-          <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" disabled className="text-muted-foreground">
-              Export Tenant Registry
-            </Button>
-          </div>
-        }
       />
 
       <div className="space-y-6">
-        {/* Status Navigation Tabs */}
         <div className="flex border-b border-border overflow-x-auto gap-1">
           {BUSINESS_STATUS_TABS.map((tab) => (
             <button
@@ -150,9 +167,8 @@ export default function AdminBusinessesClient() {
           ))}
         </div>
 
-        {/* Filter Bar */}
         <SearchFilterBar
-          searchPlaceholder="Search businesses by Name, Slug, Workspace ID, or GSTIN..."
+          searchPlaceholder="Search businesses by Workspace ID, Name, Owner Email, or GSTIN..."
           searchValue={searchQuery}
           onSearchChange={setSearchQuery}
           selectedStatus={selectedStatus}
@@ -163,15 +179,13 @@ export default function AdminBusinessesClient() {
           ]}
         />
 
-        {/* Operational DataTable */}
-        <DataTable<AdminBusinessRecord>
+        <DataTable<SerializedAdminBusinessSummary>
           columns={businessColumns}
-          data={[]}
+          data={filteredBusinesses}
           emptyMessage="No registered businesses matching filter"
-          emptyDescription="Tenant records are created automatically when business owners register and complete initial workspace provisioning."
+          emptyDescription="Adjust your search or status filter, or wait for new merchant workspaces to register."
         />
 
-        {/* Multi-Tenant Governance Guard Card */}
         <Card>
           <CardHeader>
             <div className="flex items-center justify-between">
@@ -180,48 +194,20 @@ export default function AdminBusinessesClient() {
                   <Building2 className="h-4.5 w-4.5" />
                 </div>
                 <div>
-                  <CardTitle>Tenant Directory Governance Engine</CardTitle>
+                  <CardTitle>Tenant Governance Policy</CardTitle>
                   <CardDescription>
-                    Strict single-business-owner workspace isolation with KYC verification audits.
+                    Every owner status change is audited with an immutable reason and platform admin actor ID.
                   </CardDescription>
                 </div>
               </div>
               <Button variant="outline" size="sm" asChild>
                 <Link href="/admin/audit-logs">
-                  View Security Audit Logs
+                  View Audit Logs
                   <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
                 </Link>
               </Button>
             </div>
           </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-              <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                <span className="font-semibold text-foreground block mb-1">Strict Tenant Context Isolation</span>
-                <span className="text-muted-foreground leading-relaxed">
-                  Single Business Owner to workspace mapping with server-verified workspaceId scoping.
-                </span>
-              </div>
-              <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                <span className="font-semibold text-foreground block mb-1">KYC Tax Compliance</span>
-                <span className="text-muted-foreground leading-relaxed">
-                  Verification audits for GSTIN, PAN, and registered corporate addresses prior to live marketplace sync.
-                </span>
-              </div>
-              <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                <span className="font-semibold text-foreground block mb-1">Administrative Controls</span>
-                <span className="text-muted-foreground leading-relaxed">
-                  One-click workspace freeze and reactivation controls for non-payment or platform policy violations.
-                </span>
-              </div>
-              <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                <span className="font-semibold text-foreground block mb-1">Quota Telemetry</span>
-                <span className="text-muted-foreground leading-relaxed">
-                  Real-time monitoring of monthly order consumption, API rate usage, and master SKU counts.
-                </span>
-              </div>
-            </div>
-          </CardContent>
         </Card>
       </div>
     </ContentContainer>

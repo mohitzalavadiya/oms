@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
 import { ContentContainer } from "@/components/shared/ContentContainer";
 import { PageHeader } from "@/components/shared/PageHeader";
@@ -9,276 +10,553 @@ import { StatCard } from "@/components/shared/StatCard";
 import { SearchFilterBar } from "@/components/shared/SearchFilterBar";
 import { DataTable, type DataTableColumn } from "@/components/shared/DataTable";
 import { StatusBadge } from "@/components/shared/StatusBadge";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { EmptyState } from "@/components/shared/EmptyState";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  Layers,
-  ArrowLeftRight,
-  Download,
+  adjustSafetyStockAction,
+  ensureWarehouseAction,
+  importOpeningStockAction,
+  recordDamageCorrectionAction,
+  recordDamageWriteoffAction,
+  recordManualStockAdjustmentAction,
+  recordStockReceiptAction,
+} from "@/actions/inventory";
+import type {
+  SerializedInventoryBalance,
+  SerializedWarehouse,
+} from "@/lib/inventory/serializers";
+import {
+  normalizeInventoryOperationNotes,
+  resolveInventoryDraftIdempotencyKey,
+  type InventoryDraftKeyState,
+  type InventoryFormOperation,
+} from "@/lib/inventory/form-state";
+import {
+  AlertCircle,
   AlertTriangle,
-  Package,
+  ArrowRight,
   CheckCircle2,
-  ExternalLink,
+  Layers,
+  PackageCheck,
+  Warehouse,
 } from "lucide-react";
 
-interface InventoryRecord {
+interface VariantOption {
   id: string;
-  sku: string;
+  internalSku: string;
+  title: string | null;
   productTitle: string;
-  binLocation: string;
-  onHand: number;
-  reserved: number;
-  availableToSell: number;
-  safetyBuffer: number;
-  status: string;
 }
 
-export default function InventoryClient() {
+interface InventoryClientProps {
+  warehouse: SerializedWarehouse | null;
+  balances: SerializedInventoryBalance[];
+  variantOptions: VariantOption[];
+}
+
+type StockFilterTab = "ALL" | "IN_STOCK" | "LOW_STOCK" | "OUT_OF_STOCK";
+type OperationType = InventoryFormOperation;
+
+export default function InventoryClient({
+  warehouse,
+  balances,
+  variantOptions,
+}: InventoryClientProps) {
+  const router = useRouter();
+  const [statusTab, setStatusTab] = useState<StockFilterTab>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
-  const [channel, setChannel] = useState("all");
-  const [stockFilter, setStockFilter] = useState("all");
-  const [inventory] = useState<InventoryRecord[]>([]);
 
-  const STOCK_TABS = [
-    { value: "all", label: "All Stock Items", count: 0 },
-    { value: "IN_STOCK", label: "Healthy Stock", count: 0 },
-    { value: "LOW_STOCK", label: "Low Stock Warnings", count: 0 },
-    { value: "OUT_OF_STOCK", label: "Out of Stock", count: 0 },
-  ];
+  // Warehouse initialization
+  const [warehouseBusy, setWarehouseBusy] = useState(false);
 
-  const columns: DataTableColumn<InventoryRecord>[] = [
+  // Stock ledger operation form
+  const [operation, setOperation] = useState<OperationType>("OPENING_STOCK");
+  const [selectedVariantId, setSelectedVariantId] = useState<string>(
+    variantOptions[0]?.id ?? ""
+  );
+  const [qtyInput, setQtyInput] = useState("");
+  const [safetyInitInput, setSafetyInitInput] = useState("0");
+  const [notes, setNotes] = useState("");
+  const [opBusy, setOpBusy] = useState(false);
+  const draftKeyRef = useRef<InventoryDraftKeyState | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  const filteredBalances = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return balances.filter((row) => {
+      if (statusTab !== "ALL" && row.stockStatus !== statusTab) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        row.internalSku.toLowerCase().includes(q) ||
+        row.productTitle.toLowerCase().includes(q) ||
+        (row.variantTitle ?? "").toLowerCase().includes(q) ||
+        row.warehouseCode.toLowerCase().includes(q)
+      );
+    });
+  }, [balances, statusTab, searchQuery]);
+
+  const totalOnHand = balances.reduce((sum, b) => sum + b.onHandQty, 0);
+  const totalSellable = balances.reduce((sum, b) => sum + b.sellableQty, 0);
+  const totalReserved = balances.reduce((sum, b) => sum + b.reservedQty, 0);
+  const totalMarketplaceAvail = balances.reduce(
+    (sum, b) => sum + b.marketplaceAvailableQty,
+    0
+  );
+  const attentionCount = balances.filter(
+    (b) => b.stockStatus === "LOW_STOCK" || b.stockStatus === "OUT_OF_STOCK"
+  ).length;
+
+  async function handleInitializeWarehouse() {
+    setFeedback(null);
+    setWarehouseBusy(true);
+    try {
+      const res = await ensureWarehouseAction({});
+      if (!res.success) {
+        setFeedback({
+          type: "error",
+          text: res.error ?? "Failed to initialize warehouse.",
+        });
+        return;
+      }
+      setFeedback({ type: "success", text: "Default warehouse initialized." });
+      router.refresh();
+    } finally {
+      setWarehouseBusy(false);
+    }
+  }
+
+  async function handleStockOperation(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedVariantId || opBusy) return;
+    setFeedback(null);
+    setOpBusy(true);
+
+    try {
+      const resolvedDraft = resolveInventoryDraftIdempotencyKey(
+        draftKeyRef.current,
+        {
+          operation,
+          warehouseId: warehouse?.id,
+          productVariantId: selectedVariantId,
+          qtyInput,
+          safetyInitInput,
+          notes,
+        },
+        (op) =>
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? `ui-${op.toLowerCase()}-${crypto.randomUUID()}`
+            : `ui-${op.toLowerCase()}-${Date.now()}`
+      );
+      draftKeyRef.current = resolvedDraft;
+
+      const { idempotencyKey } = resolvedDraft;
+      const qty = Number(qtyInput);
+      const normalizedNotes = normalizeInventoryOperationNotes(operation, notes);
+
+      let res;
+      switch (operation) {
+        case "OPENING_STOCK":
+          res = await importOpeningStockAction({
+            warehouseId: warehouse?.id,
+            productVariantId: selectedVariantId,
+            onHandQty: qty,
+            safetyStockQty: Number(safetyInitInput || 0),
+            idempotencyKey,
+          });
+          break;
+        case "STOCK_RECEIPT":
+          res = await recordStockReceiptAction({
+            warehouseId: warehouse?.id,
+            productVariantId: selectedVariantId,
+            qty,
+            idempotencyKey,
+            notes: normalizedNotes,
+          });
+          break;
+        case "MANUAL_ADJUSTMENT":
+          res = await recordManualStockAdjustmentAction({
+            warehouseId: warehouse?.id,
+            productVariantId: selectedVariantId,
+            qtyDelta: qty,
+            idempotencyKey,
+            notes: normalizedNotes,
+          });
+          break;
+        case "DAMAGE_CORRECTION":
+          res = await recordDamageCorrectionAction({
+            warehouseId: warehouse?.id,
+            productVariantId: selectedVariantId,
+            qtyDelta: qty,
+            idempotencyKey,
+            notes: normalizedNotes,
+          });
+          break;
+        case "DAMAGE_WRITEOFF":
+          res = await recordDamageWriteoffAction({
+            warehouseId: warehouse?.id,
+            productVariantId: selectedVariantId,
+            qty,
+            idempotencyKey,
+            notes: normalizedNotes,
+          });
+          break;
+        case "SAFETY_STOCK":
+          res = await adjustSafetyStockAction({
+            warehouseId: warehouse?.id,
+            productVariantId: selectedVariantId,
+            qtyDelta: qty,
+            idempotencyKey,
+            notes: normalizedNotes,
+          });
+          break;
+      }
+
+      if (!res.success) {
+        setFeedback({
+          type: "error",
+          text: res.error ?? "Stock operation failed.",
+        });
+        return;
+      }
+
+      draftKeyRef.current = null;
+      setQtyInput("");
+      setNotes("");
+      setFeedback({
+        type: "success",
+        text: res.message ?? "Inventory movement recorded.",
+      });
+      router.refresh();
+    } catch {
+      setFeedback({
+        type: "error",
+        text: "Network or unexpected error while recording movement. You can safely retry.",
+      });
+    } finally {
+      setOpBusy(false);
+    }
+  }
+
+  const columns: DataTableColumn<SerializedInventoryBalance>[] = [
     {
       id: "sku",
-      header: "Master SKU",
-      cell: (item) => (
+      header: "SKU / Product",
+      cell: (row) => (
         <div>
           <Link
-            href={`/products/${item.id}`}
-            className="font-mono text-xs font-semibold text-primary hover:underline"
+            href={`/products/${row.productId}`}
+            className="font-mono text-xs font-semibold text-slate-900 hover:text-indigo-600 hover:underline"
           >
-            {item.sku}
+            {row.internalSku}
           </Link>
-          <span className="text-[11px] text-muted-foreground block truncate max-w-xs">
-            {item.productTitle}
-          </span>
+          <p className="text-xs text-slate-500">
+            {row.productTitle}
+            {row.variantTitle ? ` · ${row.variantTitle}` : ""}
+          </p>
         </div>
       ),
     },
     {
-      id: "binLocation",
-      header: "Warehouse Bin",
-      cell: (item) => (
-        <span className="font-mono text-xs text-foreground bg-muted/60 px-1.5 py-0.5 rounded-sm border">
-          {item.binLocation}
+      id: "warehouse",
+      header: "Warehouse",
+      cell: (row) => (
+        <span className="font-mono text-xs text-slate-600">
+          {row.warehouseCode}
         </span>
       ),
     },
     {
       id: "onHand",
-      header: "On-Hand Stock",
-      align: "right",
-      cell: (item) => (
-        <span className="font-mono tabular-nums text-foreground font-semibold">
-          {item.onHand}
-        </span>
-      ),
+      header: "On Hand",
+      cell: (row) => <span className="font-medium">{row.onHandQty}</span>,
+    },
+    {
+      id: "damaged",
+      header: "Damaged",
+      cell: (row) => <span className="text-slate-600">{row.damagedQty}</span>,
     },
     {
       id: "reserved",
-      header: "Reserved (Orders)",
-      align: "right",
-      cell: (item) => (
-        <span className="font-mono tabular-nums text-amber-800 font-medium">
-          {item.reserved}
-        </span>
+      header: "Reserved",
+      cell: (row) => <span className="text-slate-600">{row.reservedQty}</span>,
+    },
+    {
+      id: "sellable",
+      header: "Sellable",
+      cell: (row) => (
+        <span className="font-semibold text-slate-900">{row.sellableQty}</span>
       ),
     },
     {
-      id: "availableToSell",
-      header: "Available to Sell",
-      align: "right",
-      cell: (item) => (
-        <span
-          className={`font-mono tabular-nums font-semibold ${
-            item.availableToSell === 0 ? "text-rose-800" : "text-emerald-800"
-          }`}
-        >
-          {item.availableToSell}
-        </span>
+      id: "safety",
+      header: "Safety",
+      cell: (row) => (
+        <span className="text-slate-600">{row.safetyStockQty}</span>
       ),
     },
     {
-      id: "safetyBuffer",
-      header: "Safety Buffer",
-      align: "right",
-      cell: (item) => (
-        <span className="font-mono tabular-nums text-muted-foreground text-xs">
-          {item.safetyBuffer}
+      id: "marketplace",
+      header: "Mkt Avail",
+      cell: (row) => (
+        <span className="font-semibold text-indigo-700">
+          {row.marketplaceAvailableQty}
         </span>
       ),
     },
     {
       id: "status",
-      header: "Stock Status",
-      cell: (item) => <StatusBadge status={item.status} />,
+      header: "Status",
+      cell: (row) => <StatusBadge status={row.stockStatus} />,
     },
   ];
 
   return (
     <AppShell>
-      <ContentContainer className="space-y-4">
+      <ContentContainer>
         <PageHeader
           title="Inventory Ledger"
-          description="Real-time multi-channel stock allocation, automated stockout prevention, and safety buffers."
-          badge={
-            <Badge variant="outline" className="text-[10px] border-primary/30 text-primary">
-              Stock Engine Active
-            </Badge>
+          description={
+            warehouse
+              ? `Warehouse: ${warehouse.name} (${warehouse.code}) · Derived quantities follow frozen OMS inventory invariants.`
+              : "Initialize your workspace warehouse and record opening stock or ledger adjustments."
           }
           actions={
             <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                asChild
-                className="h-8 text-xs border-border"
-              >
+              {!warehouse && (
+                <Button
+                  size="sm"
+                  onClick={handleInitializeWarehouse}
+                  disabled={warehouseBusy}
+                >
+                  <Warehouse className="mr-1.5 h-4 w-4" />
+                  {warehouseBusy ? "Initializing..." : "Initialize Warehouse"}
+                </Button>
+              )}
+              <Button variant="outline" size="sm" asChild>
                 <Link href="/inventory/movements">
-                  <ArrowLeftRight className="size-3.5 mr-1 text-muted-foreground" />
-                  Stock Movement Log
+                  Movement Ledger
+                  <ArrowRight className="ml-1.5 h-4 w-4" />
                 </Link>
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs border-border cursor-pointer"
-                disabled
-              >
-                <Download className="size-3.5 mr-1 text-muted-foreground" />
-                Export CSV
               </Button>
             </div>
           }
         />
 
-        {/* Operational Inventory Metrics (0 Fabricated Data) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {feedback && (
+          <div
+            className={`flex items-center gap-2 rounded-lg border px-4 py-3 text-sm ${
+              feedback.type === "success"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-red-200 bg-red-50 text-red-700"
+            }`}
+          >
+            {feedback.type === "success" ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
-            title="Physical Stock"
-            value="0"
-            change="Across warehouse bins"
-            trend="neutral"
-            icon={<Layers className="size-3.5" />}
-            description="On-hand inventory units"
+            title="On-Hand Units"
+            value={totalOnHand}
+            description={`${balances.length} tracked SKU balance(s)`}
+            icon={Layers}
           />
           <StatCard
-            title="Available to Sell"
-            value="0"
-            change="Pushed to channels"
-            trend="neutral"
-            icon={<CheckCircle2 className="size-3.5" />}
-            description="Net sellable pool"
+            title="Sellable Units"
+            value={totalSellable}
+            description="On Hand − Damaged"
+            icon={PackageCheck}
           />
           <StatCard
-            title="Reserved in Orders"
-            value="0"
-            change="Pending dispatch"
-            trend="neutral"
-            icon={<Package className="size-3.5" />}
-            description="Locked allocation"
+            title="Marketplace Available"
+            value={totalMarketplaceAvail}
+            description={`${totalReserved} reserved · safety subtracted`}
+            icon={Warehouse}
           />
           <StatCard
-            title="Stockout Depletions"
-            value="0"
-            change="Buffer warnings"
-            trend="neutral"
-            icon={<AlertTriangle className="size-3.5" />}
-            description="Replenishment needed"
+            title="Low / Out of Stock"
+            value={attentionCount}
+            description="SKUs needing replenishment"
+            icon={AlertTriangle}
           />
         </div>
 
-        {/* Search & Channel Selector */}
-        <SearchFilterBar
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          placeholder="Search inventory by Master SKU, Title, or Warehouse Bin location..."
-          channelValue={channel}
-          onChannelChange={setChannel}
-        />
-
-        {/* Stock Filter Tabs */}
-        <div className="overflow-x-auto pb-0.5">
-          <Tabs value={stockFilter} onValueChange={setStockFilter} className="w-full">
-            <TabsList className="bg-muted/60 p-0.5 rounded-md h-auto flex flex-wrap gap-0.5 border border-border">
-              {STOCK_TABS.map((tab) => (
-                <TabsTrigger
-                  key={tab.value}
-                  value={tab.value}
-                  className="rounded-sm text-xs py-1 px-2.5 font-medium"
+        {/* Stock Ledger Operation Card */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Record Inventory Movement</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {variantOptions.length === 0 ? (
+              <p className="text-sm text-slate-500">
+                Create a product and variant in the{" "}
+                <Link
+                  href="/products/new"
+                  className="font-medium text-indigo-600 hover:underline"
                 >
-                  <span>{tab.label}</span>
-                  <span className="ml-1 text-[10px] text-muted-foreground font-mono">
-                    ({tab.count})
-                  </span>
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-        </div>
-
-        {/* Operational DataTable */}
-        <DataTable
-          columns={columns}
-          data={inventory}
-          keyExtractor={(item) => item.id}
-          emptyTitle="No inventory items found"
-          emptyDescription="Stock balance is empty. Create master SKUs in the catalog or record inward stock movements to populate real-time inventory balances."
-        />
-
-        {/* Stock Protection Engine Architecture Card */}
-        <Card className="rounded-2xl border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs">
-          <CardContent className="p-0 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border/60 pb-2.5">
-              <div className="flex items-center gap-2">
-                <div className="size-6 rounded-sm bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="size-3.5" />
-                </div>
-                <div>
-                  <h4 className="text-xs font-semibold text-foreground">
-                    Multi-Channel Stock Protection Architecture
-                  </h4>
-                  <p className="text-[11px] text-muted-foreground">
-                    Real-time stock deduction prevents overselling across Amazon, Flipkart, and Meesho
-                  </p>
-                </div>
-              </div>
-              <Link
-                href="/inventory/movements"
-                className="text-xs text-primary hover:underline font-medium inline-flex items-center gap-1"
+                  Catalog
+                </Link>{" "}
+                before recording stock movements.
+              </p>
+            ) : (
+              <form
+                onSubmit={handleStockOperation}
+                className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5"
               >
-                View Stock Movements
-                <ExternalLink className="size-3" />
-              </Link>
-            </div>
+                <div className="space-y-1">
+                  <Label htmlFor="opType">Operation</Label>
+                  <select
+                    id="opType"
+                    value={operation}
+                    onChange={(e) => {
+                      const nextOp = e.target.value as OperationType;
+                      setOperation(nextOp);
+                      if (nextOp === "OPENING_STOCK") {
+                        setNotes("");
+                      }
+                    }}
+                    className="flex h-9 w-full rounded-md border border-slate-200 bg-white px-3 py-1 text-sm"
+                  >
+                    <option value="OPENING_STOCK">Opening Stock</option>
+                    <option value="STOCK_RECEIPT">Stock Receipt (+)</option>
+                    <option value="MANUAL_ADJUSTMENT">Manual Adjustment (±)</option>
+                    <option value="DAMAGE_CORRECTION">Damage Correction (±)</option>
+                    <option value="DAMAGE_WRITEOFF">Damage Write-off</option>
+                    <option value="SAFETY_STOCK">Safety Stock (±)</option>
+                  </select>
+                </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs text-muted-foreground">
-              <div className="p-2.5 rounded-md bg-muted/30 border border-border/60">
-                <span className="font-medium text-foreground block mb-0.5">Instant Order Lock</span>
-                <span>When an order is confirmed on any marketplace, stock is immediately reserved.</span>
-              </div>
-              <div className="p-2.5 rounded-md bg-muted/30 border border-border/60">
-                <span className="font-medium text-foreground block mb-0.5">Safety Buffer Thresholds</span>
-                <span>Configurable safety margins hold back stock to absorb latency during flash events.</span>
-              </div>
-              <div className="p-2.5 rounded-md bg-muted/30 border border-border/60">
-                <span className="font-medium text-foreground block mb-0.5">Automated Return Restocking</span>
-                <span>QC-approved customer returns automatically cycle back into available sellable pool.</span>
-              </div>
-            </div>
+                <div className="space-y-1">
+                  <Label htmlFor="opVariant">SKU / Variant</Label>
+                  <select
+                    id="opVariant"
+                    value={selectedVariantId}
+                    onChange={(e) => setSelectedVariantId(e.target.value)}
+                    className="flex h-9 w-full rounded-md border border-slate-200 bg-white px-3 py-1 text-sm"
+                  >
+                    {variantOptions.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.internalSku} — {v.productTitle}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="opQty">
+                    {operation === "MANUAL_ADJUSTMENT" ||
+                    operation === "DAMAGE_CORRECTION" ||
+                    operation === "SAFETY_STOCK"
+                      ? "Qty Delta (±)"
+                      : "Quantity"}
+                  </Label>
+                  <Input
+                    id="opQty"
+                    type="number"
+                    required
+                    value={qtyInput}
+                    onChange={(e) => setQtyInput(e.target.value)}
+                    placeholder="e.g. 25"
+                  />
+                </div>
+
+                {operation === "OPENING_STOCK" ? (
+                  <div className="space-y-1">
+                    <Label htmlFor="opSafety">Safety Stock</Label>
+                    <Input
+                      id="opSafety"
+                      type="number"
+                      min="0"
+                      value={safetyInitInput}
+                      onChange={(e) => setSafetyInitInput(e.target.value)}
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <Label htmlFor="opNotes">Notes</Label>
+                    <Input
+                      id="opNotes"
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder="Optional audit note"
+                    />
+                  </div>
+                )}
+
+                <div className="flex items-end">
+                  <Button
+                    type="submit"
+                    className="w-full"
+                    disabled={opBusy || qtyInput.trim() === ""}
+                  >
+                    {opBusy ? "Recording..." : "Record Movement"}
+                  </Button>
+                </div>
+              </form>
+            )}
           </CardContent>
         </Card>
+
+        {/* Balances Table */}
+        <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <Tabs
+              value={statusTab}
+              onValueChange={(val) => setStatusTab(val as StockFilterTab)}
+            >
+              <TabsList>
+                <TabsTrigger value="ALL">All ({balances.length})</TabsTrigger>
+                <TabsTrigger value="IN_STOCK">In Stock</TabsTrigger>
+                <TabsTrigger value="LOW_STOCK">Low Stock</TabsTrigger>
+                <TabsTrigger value="OUT_OF_STOCK">Out of Stock</TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            <div className="w-full sm:w-72">
+              <SearchFilterBar
+                searchValue={searchQuery}
+                onSearchChange={setSearchQuery}
+                searchPlaceholder="Search SKU, product, warehouse..."
+              />
+            </div>
+          </div>
+
+          {filteredBalances.length === 0 ? (
+            <EmptyState
+              icon={Layers}
+              title={
+                balances.length === 0
+                  ? "No inventory balances yet"
+                  : "No matching inventory rows"
+              }
+              description={
+                balances.length === 0
+                  ? "Record opening stock or a stock receipt above to create your first SKU balance."
+                  : "Try clearing or adjusting your search query or stock filter."
+              }
+            />
+          ) : (
+            <DataTable
+              columns={columns}
+              data={filteredBalances}
+              keyExtractor={(row) => row.id}
+            />
+          )}
+        </div>
       </ContentContainer>
     </AppShell>
   );

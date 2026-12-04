@@ -338,3 +338,81 @@ export const BATCH6_AUDIT_ACTIONS = {
   ADMIN_SYNC_JOB_CANCELLED: "ADMIN_SYNC_JOB_CANCELLED",
   ADMIN_SYNC_JOB_REQUEUED: "ADMIN_SYNC_JOB_REQUEUED",
 } as const;
+
+export const PHASE_3_3_AUDIT_ACTIONS = {
+  MARKETPLACE_ACCOUNT_CONNECTED: "MARKETPLACE_ACCOUNT_CONNECTED",
+  MARKETPLACE_CREDENTIAL_ROTATED: "MARKETPLACE_CREDENTIAL_ROTATED",
+  MARKETPLACE_ACCOUNT_DISCONNECTED: "MARKETPLACE_ACCOUNT_DISCONNECTED",
+  MARKETPLACE_SYNC_TOGGLED: "MARKETPLACE_SYNC_TOGGLED",
+  CREDENTIAL_ENCRYPTION_KEY_ROTATED: "CREDENTIAL_ENCRYPTION_KEY_ROTATED",
+  WORKER_UNSUPPORTED_JOB_RELEASED: "WORKER_UNSUPPORTED_JOB_RELEASED",
+  WORKER_JOB_LEASE_LOST: "WORKER_JOB_LEASE_LOST",
+  CRON_SYNC_TRIGGERED: "CRON_SYNC_TRIGGERED",
+} as const;
+
+export const MARKETPLACE_CHANNEL_AVAILABILITY = {
+  AWAITING_API_VERIFICATION: "AWAITING_API_VERIFICATION",
+  UNAVAILABLE: "UNAVAILABLE",
+  ENABLED: "ENABLED",
+} as const;
+
+export interface MarketplaceChannelCapability {
+  readonly channel: "AMAZON" | "FLIPKART" | "MEESHO";
+  readonly displayName: string;
+  readonly connectionEnabled: boolean;
+  readonly authContractVerified: boolean;
+  readonly syncSupported: boolean;
+  readonly availability: (typeof MARKETPLACE_CHANNEL_AVAILABILITY)[keyof typeof MARKETPLACE_CHANNEL_AVAILABILITY];
+  readonly reasonCode: "MARKETPLACE_CONNECTION_UNVERIFIED" | "UNSUPPORTED_MARKETPLACE_CHANNEL" | null;
+}
+
+export const MARKETPLACE_CHANNEL_CAPABILITIES: Readonly<
+  Record<"AMAZON" | "FLIPKART" | "MEESHO", MarketplaceChannelCapability>
+> = Object.freeze({
+  AMAZON: Object.freeze({
+    channel: "AMAZON",
+    displayName: "Amazon India",
+    connectionEnabled: false,
+    authContractVerified: false,
+    syncSupported: false,
+    availability: MARKETPLACE_CHANNEL_AVAILABILITY.AWAITING_API_VERIFICATION,
+    reasonCode: "MARKETPLACE_CONNECTION_UNVERIFIED",
+  }),
+  FLIPKART: Object.freeze({
+    channel: "FLIPKART",
+    displayName: "Flipkart",
+    connectionEnabled: false,
+    authContractVerified: false,
+    syncSupported: false,
+    availability: MARKETPLACE_CHANNEL_AVAILABILITY.AWAITING_API_VERIFICATION,
+    reasonCode: "MARKETPLACE_CONNECTION_UNVERIFIED",
+  }),
+  MEESHO: Object.freeze({
+    channel: "MEESHO",
+    displayName: "Meesho",
+    connectionEnabled: false,
+    authContractVerified: false,
+    syncSupported: false,
+    availability: MARKETPLACE_CHANNEL_AVAILABILITY.UNAVAILABLE,
+    reasonCode: "UNSUPPORTED_MARKETPLACE_CHANNEL",
+  }),
+});
+
+export function getMarketplaceChannelCapability(channel: "AMAZON" | "FLIPKART" | "MEESHO") {
+  return MARKETPLACE_CHANNEL_CAPABILITIES[channel];
+}
+
+export const MEESHO_IMPORT_AUDIT_ACTIONS = {
+  MEESHO_MANUAL_PROFILE_ENSURED: "MEESHO_MANUAL_PROFILE_ENSURED",
+  MEESHO_MAPPING_PROFILE_UPDATED: "MEESHO_MAPPING_PROFILE_UPDATED",
+  MEESHO_IMPORT_COMMITTED: "MEESHO_IMPORT_COMMITTED",
+} as const;
+
+export const MEESHO_MANUAL_IMPORT_LIMITS = {
+  MAX_FILE_BYTES: 5 * 1024 * 1024, // 5 MB
+  MAX_DATA_ROWS: 5000,
+  MAX_COLUMNS: 100,
+  MAX_ITEMS_PER_ORDER: 500,
+  MAX_METADATA_BYTES: 16 * 1024, // 16 KB
+  PREVIEW_TOKEN_TTL_MS: 15 * 60 * 1000, // 15 minutes
+} as const;

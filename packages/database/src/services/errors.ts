@@ -18,6 +18,7 @@ import {
   type TransactionalAuditClient,
 } from "../transactions/audit-strict";
 import { InvalidDecimalInputError } from "../transactions/decimals";
+import { CredentialVaultError } from "../security/aad";
 import { isRetryableTransactionError } from "../transactions/retry";
 
 export type DomainErrorCode =
@@ -83,6 +84,13 @@ export class InvalidInventoryInvariantError extends DomainServiceError {
   constructor(message: string, reason?: string) {
     super("INVALID_INVENTORY_INVARIANT", message, 409, reason);
     this.name = "InvalidInventoryInvariantError";
+  }
+}
+
+export class ProviderUnavailableError extends DomainServiceError {
+  constructor(message: string, reason?: string) {
+    super("PROVIDER_UNAVAILABLE", message, 503, reason);
+    this.name = "ProviderUnavailableError";
   }
 }
 
@@ -250,6 +258,7 @@ export function translateServiceError(err: unknown): never {
     err instanceof IdempotencyConflictError ||
     err instanceof StrictAuditValidationError ||
     err instanceof InvalidDecimalInputError ||
+    err instanceof CredentialVaultError ||
     isRetryableTransactionError(err)
   ) {
     throw err;

@@ -1,220 +1,157 @@
 "use client";
 
-import { useState } from "react";
 import Link from "next/link";
+import { buildFormulaSafeCsv } from "@oms/shared";
 import { AppShell } from "@/components/layout/AppShell";
 import { ContentContainer } from "@/components/shared/ContentContainer";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { StatCard } from "@/components/shared/StatCard";
-import { SearchFilterBar } from "@/components/shared/SearchFilterBar";
-import { DataTable, type DataTableColumn } from "@/components/shared/DataTable";
 import { StatusBadge } from "@/components/shared/StatusBadge";
+import { EmptyState } from "@/components/shared/EmptyState";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  ClipboardList,
-  Plus,
-  Clock,
-  CheckCircle2,
-  Barcode,
-  Truck,
-} from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import type { SerializedPicklistBatch } from "@/lib/fulfilment/serializers";
+import { ClipboardList, Download, Package, Truck } from "lucide-react";
 
-interface PicklistRecord {
-  id: string;
-  picklistNumber: string;
-  zone: string;
-  orderCount: number;
-  itemCount: number;
-  assignedPicker: string;
-  createdAt: string;
-  status: string;
+interface PicklistsClientProps {
+  batches: SerializedPicklistBatch[];
 }
 
-export default function PicklistsClient() {
-  const [searchQuery, setSearchQuery] = useState("");
-  const [statusTab, setStatusTab] = useState("all");
-  const [picklists] = useState<PicklistRecord[]>([]);
+export default function PicklistsClient({ batches }: PicklistsClientProps) {
+  const totalShipments = batches.reduce((sum, b) => sum + b.shipmentCount, 0);
+  const totalRemaining = batches.reduce(
+    (sum, b) => sum + b.totalRemainingToPackQty,
+    0
+  );
 
-  const STATUS_TABS = [
-    { value: "all", label: "All Picklists", count: 0 },
-    { value: "draft", label: "Draft Batches", count: 0 },
-    { value: "picking", label: "In Progress", count: 0 },
-    { value: "completed", label: "Picked & Packed", count: 0 },
-  ];
-
-  const columns: DataTableColumn<PicklistRecord>[] = [
-    {
-      id: "picklistNumber",
-      header: "Picklist ID",
-      cell: (item) => (
-        <span className="font-mono text-xs font-semibold text-primary">
-          {item.picklistNumber}
-        </span>
-      ),
-    },
-    {
-      id: "zone",
-      header: "Warehouse Zone",
-      cell: (item) => (
-        <span className="font-mono text-xs text-foreground bg-muted/60 px-1.5 py-0.5 rounded-sm border">
-          {item.zone}
-        </span>
-      ),
-    },
-    {
-      id: "orderCount",
-      header: "Orders",
-      align: "right",
-      cell: (item) => (
-        <span className="font-mono tabular-nums text-foreground font-medium">
-          {item.orderCount} orders
-        </span>
-      ),
-    },
-    {
-      id: "itemCount",
-      header: "Items to Pick",
-      align: "right",
-      cell: (item) => (
-        <span className="font-mono tabular-nums text-foreground font-semibold">
-          {item.itemCount} units
-        </span>
-      ),
-    },
-    {
-      id: "assignedPicker",
-      header: "Assigned Staff",
-      cell: (item) => (
-        <span className="text-xs text-muted-foreground">
-          {item.assignedPicker}
-        </span>
-      ),
-    },
-    {
-      id: "createdAt",
-      header: "Generated",
-      cell: (item) => (
-        <span className="text-xs text-muted-foreground whitespace-nowrap">
-          {item.createdAt}
-        </span>
-      ),
-    },
-    {
-      id: "status",
-      header: "Status",
-      cell: (item) => <StatusBadge status={item.status} />,
-    },
-  ];
+  function downloadBatchCsv(batch: SerializedPicklistBatch) {
+    const csv = buildFormulaSafeCsv(
+      [
+        "pickBatchId",
+        "warehouseCode",
+        "stage",
+        "skuKey",
+        "internalSku",
+        "externalSku",
+        "title",
+        "allocatedQty",
+        "packedQty",
+        "remainingToPackQty",
+        "shipmentCount",
+      ],
+      batch.skuLines.map((line) => [
+        batch.pickBatchId,
+        batch.warehouseCode,
+        batch.internalStatus,
+        line.skuKey,
+        line.internalSku ?? "",
+        line.externalSku,
+        line.title ?? "",
+        line.allocatedQty,
+        line.packedQty,
+        line.remainingToPackQty,
+        line.shipmentCount,
+      ])
+    );
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `picklist-${batch.warehouseCode}-${batch.internalStatus}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <AppShell>
-      <ContentContainer className="space-y-4">
+      <ContentContainer>
         <PageHeader
-          title="Picklists"
-          description="Group confirmed multi-channel orders into optimized warehouse item picking batches."
-          badge={
-            <Badge variant="outline" className="text-[10px] border-primary/30 text-primary">
-              Wave Picking Active
-            </Badge>
-          }
+          title="Fulfilment Picklists"
+          description="Live pick-batches grouped from workspace Shipments (PENDING through READY_TO_DISPATCH) with formula-safe CSV export."
           actions={
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                asChild
-                className="h-8 text-xs border-border"
-              >
-                <Link href="/fulfilment/shipments">
-                  <Truck className="size-3.5 mr-1 text-muted-foreground" />
-                  View Shipments
-                </Link>
-              </Button>
-              <Button
-                size="sm"
-                className="bg-primary hover:bg-primary/90 text-primary-foreground h-8 text-xs font-medium gap-1.5 shadow-xs"
-                disabled
-              >
-                <Plus className="size-3.5" />
-                <span>Generate Picklist</span>
-              </Button>
-            </div>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/fulfilment/shipments">
+                <Truck className="mr-1.5 h-4 w-4" />
+                All Shipments
+              </Link>
+            </Button>
           }
         />
 
-        {/* Operational Picking Metrics (0 Data) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <StatCard
-            title="Active Batches"
-            value="0"
-            change="Pending warehouse picking"
-            trend="neutral"
-            icon={<ClipboardList className="size-3.5" />}
-            description="Open picklists"
+            title="Active Pick Batches"
+            value={batches.length}
+            description="Grouped by warehouse & stage"
+            icon={ClipboardList}
           />
           <StatCard
-            title="Items to Pick"
-            value="0"
-            change="Across confirmed orders"
-            trend="neutral"
-            icon={<Barcode className="size-3.5" />}
-            description="Aggregated SKU units"
+            title="Queued Shipments"
+            value={totalShipments}
+            description="PENDING to READY_TO_DISPATCH"
+            icon={Truck}
           />
           <StatCard
-            title="Picking Complete"
-            value="0"
-            change="Ready for packing station"
-            trend="neutral"
-            icon={<CheckCircle2 className="size-3.5" />}
-            description="Verified items"
-          />
-          <StatCard
-            title="SLA Risk"
-            value="0"
-            change="Dispatch cut-off compliance"
-            trend="neutral"
-            icon={<Clock className="size-3.5" />}
-            description="Urgent batches"
+            title="Units Remaining to Pack"
+            value={totalRemaining}
+            description="Allocated minus packed"
+            icon={Package}
           />
         </div>
 
-        {/* Search Toolbar */}
-        <SearchFilterBar
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          placeholder="Search picklists by Batch ID, Picker Name, or Assigned Zone..."
-        />
-
-        {/* Status Tabs */}
-        <div className="overflow-x-auto pb-0.5">
-          <Tabs value={statusTab} onValueChange={setStatusTab} className="w-full">
-            <TabsList className="bg-muted/60 p-0.5 rounded-md h-auto flex flex-wrap gap-0.5 border border-border">
-              {STATUS_TABS.map((tab) => (
-                <TabsTrigger
-                  key={tab.value}
-                  value={tab.value}
-                  className="rounded-sm text-xs py-1 px-2.5 font-medium"
-                >
-                  <span>{tab.label}</span>
-                  <span className="ml-1 text-[10px] text-muted-foreground font-mono">
-                    ({tab.count})
-                  </span>
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-        </div>
-
-        {/* Operational DataTable */}
-        <DataTable
-          columns={columns}
-          data={picklists}
-          keyExtractor={(item) => item.id}
-          emptyTitle="No picklist batches found"
-          emptyDescription="Consolidate dozens of individual confirmed orders into a single aggregated picklist sorted by SKU or bin location. Barcode scanning ensures 100% packing accuracy."
-        />
+        {batches.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-8">
+            <EmptyState
+              icon={ClipboardList}
+              title="No active picklist batches"
+              description="Allocate items to shipments in /fulfilment/shipments to generate live warehouse pick-batches."
+              action={
+                <Button size="sm" asChild>
+                  <Link href="/fulfilment/shipments">Open Shipments</Link>
+                </Button>
+              }
+            />
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {batches.map((batch) => (
+              <Card key={batch.pickBatchId}>
+                <CardHeader>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <CardTitle className="text-base">
+                        {batch.warehouseName} ({batch.warehouseCode})
+                      </CardTitle>
+                      <StatusBadge status={batch.internalStatus} />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => downloadBatchCsv(batch)}
+                      >
+                        <Download className="mr-1.5 h-3.5 w-3.5" />
+                        Export CSV
+                      </Button>
+                      <Button size="sm" asChild>
+                        <Link href={`/fulfilment/picklists/${batch.pickBatchId}`}>
+                          View Batch
+                        </Link>
+                      </Button>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="text-xs text-slate-600">
+                  Shipments: <strong>{batch.shipmentCount}</strong> · Distinct
+                  SKUs: <strong>{batch.skuLines.length}</strong> · Allocated:{" "}
+                  <strong>{batch.totalAllocatedQty}</strong> · Packed:{" "}
+                  <strong>{batch.totalPackedQty}</strong> · Remaining:{" "}
+                  <strong>{batch.totalRemainingToPackQty}</strong>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
       </ContentContainer>
     </AppShell>
   );

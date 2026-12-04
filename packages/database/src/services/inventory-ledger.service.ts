@@ -1380,3 +1380,151 @@ export async function reconcileInventoryBalance(
     buckets,
   };
 }
+
+export type InventoryStockStatus = "IN_STOCK" | "LOW_STOCK" | "OUT_OF_STOCK";
+
+export interface ListWorkspaceInventoryBalancesOptions {
+  warehouseId?: string;
+  productVariantId?: string;
+  stockStatus?: InventoryStockStatus;
+  search?: string;
+  limit?: number;
+}
+
+export interface WorkspaceInventoryBalanceRecord extends DerivedInventoryQuantities {
+  id: string;
+  workspaceId: string;
+  warehouseId: string;
+  productVariantId: string;
+  onHandQty: number;
+  reservedQty: number;
+  damagedQty: number;
+  safetyStockQty: number;
+  stockStatus: InventoryStockStatus;
+  updatedAt: Date;
+  warehouse: {
+    id: string;
+    code: string;
+    name: string;
+  };
+  productVariant: {
+    id: string;
+    productId: string;
+    internalSku: string;
+    title: string | null;
+    isActive: boolean;
+    product: {
+      id: string;
+      title: string;
+      status: string;
+    };
+  };
+}
+
+/**
+ * Derives operational stock status from frozen inventory quantities.
+ */
+export function deriveInventoryStockStatus(
+  quantities: Pick<
+    InventoryBalanceQuantities,
+    "onHandQty" | "damagedQty" | "reservedQty" | "safetyStockQty"
+  >
+): InventoryStockStatus {
+  const internalReservableQty = computeInternalReservableQty(quantities);
+  if (internalReservableQty <= 0) {
+    return "OUT_OF_STOCK";
+  }
+
+  const marketplaceAvailableQty = computeMarketplaceAvailableQty(quantities);
+  if (
+    marketplaceAvailableQty <= 0 ||
+    (quantities.safetyStockQty > 0 && internalReservableQty <= quantities.safetyStockQty)
+  ) {
+    return "LOW_STOCK";
+  }
+
+  return "IN_STOCK";
+}
+
+/**
+ * Lists workspace-scoped inventory balances joined with variant, product, and warehouse metadata,
+ * attaching frozen derived quantities (`sellableQty`, `internalReservableQty`, `marketplaceAvailableQty`).
+ */
+export async function listWorkspaceInventoryBalances(
+  ctx: TenantContext,
+  options: ListWorkspaceInventoryBalancesOptions = {}
+): Promise<WorkspaceInventoryBalanceRecord[]> {
+  const tenantCtx = requireServiceTenantContext(ctx);
+  const take = Math.min(Math.max(options.limit ?? 100, 1), 500);
+  const warehouseId =
+    options.warehouseId !== undefined
+      ? requireNonEmptyId(options.warehouseId, "warehouseId")
+      : undefined;
+  const productVariantId =
+    options.productVariantId !== undefined
+      ? requireNonEmptyId(options.productVariantId, "productVariantId")
+      : undefined;
+  const trimmedSearch = options.search?.trim();
+
+  const rows = await prisma.inventoryBalance.findMany({
+    where: {
+      workspaceId: tenantCtx.workspaceId,
+      ...(warehouseId ? { warehouseId } : {}),
+      ...(productVariantId ? { productVariantId } : {}),
+      ...(trimmedSearch
+        ? {
+            productVariant: {
+              OR: [
+                { internalSku: { contains: trimmedSearch, mode: "insensitive" } },
+                { title: { contains: trimmedSearch, mode: "insensitive" } },
+                { product: { title: { contains: trimmedSearch, mode: "insensitive" } } },
+              ],
+            },
+          }
+        : {}),
+    },
+    include: {
+      warehouse: {
+        select: {
+          id: true,
+          code: true,
+          name: true,
+        },
+      },
+      productVariant: {
+        select: {
+          id: true,
+          productId: true,
+          internalSku: true,
+          title: true,
+          isActive: true,
+          product: {
+            select: {
+              id: true,
+              title: true,
+              status: true,
+            },
+          },
+        },
+      },
+    },
+    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+    ...(options.stockStatus ? {} : { take }),
+  });
+
+  const enriched = rows.map((row) => {
+    const withDerived = toInventoryBalanceSummary(row);
+    return {
+      ...withDerived,
+      stockStatus: deriveInventoryStockStatus(row),
+    };
+  });
+
+  if (options.stockStatus) {
+    return enriched
+      .filter((entry) => entry.stockStatus === options.stockStatus)
+      .slice(0, take);
+  }
+
+  return enriched;
+}

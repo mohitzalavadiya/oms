@@ -19,6 +19,13 @@
       "import": "./dist/server-auth.js",
       "require": "./dist/server-auth.js",
       "default": "./dist/server-auth.js"
+    },
+    "./worker-internal": {
+      "types": "./src/worker-internal.ts",
+      "development": "./src/worker-internal.ts",
+      "import": "./dist/worker-internal.js",
+      "require": "./dist/worker-internal.js",
+      "default": "./dist/worker-internal.js"
     }
   },
   "scripts": {

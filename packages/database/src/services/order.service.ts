@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   Prisma,
+  type Channel,
   type InventoryBalance,
   type InventoryMovement,
   type OrderStatus,
@@ -351,14 +352,17 @@ async function fetchOrderWithItemsOutsideTx(
   });
 }
 
-async function evaluateOrderReplayOrConflictOutsideTx(params: {
-  workspaceId: string;
-  accountChannel: string;
-  normalized: NormalizedOrderIngestPayload;
-}) {
+async function evaluateOrderReplayOrConflictOutsideTx(
+  params: {
+    workspaceId: string;
+    accountChannel: string;
+    normalized: NormalizedOrderIngestPayload;
+  },
+  db: Pick<Prisma.TransactionClient, "order" | "auditLog"> = prisma
+) {
   const { workspaceId, accountChannel, normalized } = params;
 
-  const existingOrder = await prisma.order.findUnique({
+  const existingOrder = await db.order.findUnique({
     where: {
       marketplaceAccountId_externalOrderId: {
         marketplaceAccountId: normalized.marketplaceAccountId,
@@ -461,7 +465,7 @@ async function evaluateOrderReplayOrConflictOutsideTx(params: {
 
   // Compare initial COD / mapping ingestion snapshot from ORDER_INGESTED audit record if present,
   // preserving compatibility when COD status or SKU mapping evolved via dedicated operations.
-  const ingestAudit = await prisma.auditLog.findFirst({
+  const ingestAudit = await db.auditLog.findFirst({
     where: {
       workspaceId,
       resource: "Order",
@@ -698,6 +702,175 @@ async function executeSingleNormalizedOrderIngest(
       idempotent: true as const,
       order: existing,
     };
+  }
+}
+
+/**
+ * Package-internal helper for Meesho manual file import: reuses full F.1–F.5 & F.10
+ * validation/normalization and Order+OrderItem creation while executing an explicit
+ * caller-supplied `lockAndVerifyAccountInTx` (`User FOR SHARE -> MarketplaceAccount FOR UPDATE`)
+ * inside the transaction before replay checks or order creation.
+ *
+ * NOT exported from `@oms/database` public barrel (`services/index.ts`).
+ */
+export async function ingestMeeshoManualOrderWithLock(
+  ctx: TenantContext,
+  input: OrderIngestInput,
+  lockAndVerifyAccountInTx: (tx: Prisma.TransactionClient) => Promise<{
+    id: string;
+    workspaceId: string;
+    channel: Channel;
+  }>
+) {
+  const tenantCtx = requireServiceTenantContext(ctx);
+  const dto = await validateServiceDto(ingestMarketplaceOrderSchema, input, {
+    nestedArrayField: "items",
+    nestedItemSchema: ingestOrderItemInputSchema,
+  });
+  const normalized = normalizeAndValidateIngestInput(dto);
+
+  try {
+    return await withSerializableRetry(() =>
+      prisma.$transaction(async (tx) => {
+        const account = await lockAndVerifyAccountInTx(tx);
+        if (account.id !== normalized.marketplaceAccountId) {
+          throw new DomainConflictError(
+            "Marketplace account mismatch during Meesho import",
+            "MARKETPLACE_ACCOUNT_MISMATCH"
+          );
+        }
+
+        const existing = await evaluateOrderReplayOrConflictOutsideTx(
+          {
+            workspaceId: tenantCtx.workspaceId,
+            accountChannel: account.channel,
+            normalized,
+          },
+          tx
+        );
+        if (existing) {
+          return {
+            idempotent: true as const,
+            order: existing,
+          };
+        }
+
+        const validatedVariantIds = new Set<string>();
+        for (const item of normalized.items) {
+          if (item.productVariantId !== null) {
+            if (!validatedVariantIds.has(item.productVariantId)) {
+              await assertEligibleVariantForOrderMappingInTx(
+                tx,
+                tenantCtx.workspaceId,
+                item.productVariantId
+              );
+              validatedVariantIds.add(item.productVariantId);
+            }
+
+            const existingListing = await tx.marketplaceListing.findUnique({
+              where: {
+                marketplaceAccountId_externalSku: {
+                  marketplaceAccountId: account.id,
+                  externalSku: item.externalSku,
+                },
+              },
+              select: {
+                workspaceId: true,
+                productVariantId: true,
+              },
+            });
+            if (existingListing) {
+              if (existingListing.workspaceId !== tenantCtx.workspaceId) {
+                throw new DomainNotFoundError(
+                  "Marketplace account not found in workspace",
+                  "MARKETPLACE_ACCOUNT_NOT_FOUND"
+                );
+              }
+              if (
+                existingListing.productVariantId !== null &&
+                existingListing.productVariantId !== item.productVariantId
+              ) {
+                throw new DomainConflictError(
+                  `Marketplace listing for externalSku "${item.externalSku}" is mapped to a different variant`,
+                  "LISTING_VARIANT_MISMATCH"
+                );
+              }
+            }
+          }
+        }
+
+        const order = await tx.order.create({
+          data: {
+            workspaceId: tenantCtx.workspaceId,
+            marketplaceAccountId: account.id,
+            channel: account.channel,
+            externalOrderId: normalized.externalOrderId,
+            orderStatus: "PENDING",
+            paymentMethod: normalized.paymentMethod,
+            codCollectionStatus: normalized.codCollectionStatus,
+            currency: "INR",
+            subtotalAmount: normalized.subtotalAmount,
+            discountAmount: normalized.discountAmount,
+            taxAmount: normalized.taxAmount,
+            shippingAmount: normalized.shippingAmount,
+            totalAmount: normalized.totalAmount,
+            codCollectedAmount: normalized.codCollectedAmount,
+            customerName: normalized.customerName,
+            shippingAddressJson: toNullableJsonInput(normalized.shippingAddressJson),
+            orderedAt: normalized.orderedAt,
+            rawPayloadJson: toNullableJsonInput(normalized.rawPayloadJson),
+            items: {
+              create: normalized.items.map((item) => ({
+                productVariantId: item.productVariantId,
+                externalLineKey: item.externalLineKey,
+                externalSku: item.externalSku,
+                title: item.title,
+                quantity: item.quantity,
+                cancelledQty: 0,
+                unitPrice: item.unitPrice,
+                discountAmount: item.discountAmount,
+                taxAmount: item.taxAmount,
+                lineTotal: item.lineTotal,
+                estimatedUnitCostSnapshot: item.estimatedUnitCostSnapshot,
+                currency: "INR",
+                rawPayloadJson: toNullableJsonInput(item.rawPayloadJson),
+              })),
+            },
+          },
+          include: {
+            items: {
+              orderBy: [{ externalLineKey: "asc" }, { id: "asc" }],
+            },
+          },
+        });
+
+        await recordServiceAuditEvent(tx, {
+          context: tenantCtx,
+          action: ORDER_SHIPMENT_AUDIT_ACTIONS.ORDER_INGESTED,
+          resource: "Order",
+          resourceId: order.id,
+          metadata: {
+            marketplaceAccountId: account.id,
+            channel: account.channel,
+            externalOrderId: order.externalOrderId,
+            ingestionSource: normalized.ingestionSource,
+            orderStatus: order.orderStatus,
+            itemCount: order.items.length,
+            ingestionPayload: buildComparableOrderIngestSnapshot(
+              normalized,
+              account.channel
+            ),
+          },
+        });
+
+        return {
+          idempotent: false as const,
+          order,
+        };
+      })
+    );
+  } catch (err) {
+    translateServiceError(err);
   }
 }
 

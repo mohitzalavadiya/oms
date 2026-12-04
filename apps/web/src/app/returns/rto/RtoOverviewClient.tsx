@@ -1,283 +1,294 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
-import { ShieldAlert, RefreshCw, AlertTriangle, Truck, MapPin, ArrowRight } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
-import { PageHeader } from "@/components/shared/PageHeader";
 import { ContentContainer } from "@/components/shared/ContentContainer";
-import { StatCard } from "@/components/shared/StatCard";
+import { PageHeader } from "@/components/shared/PageHeader";
 import { SearchFilterBar } from "@/components/shared/SearchFilterBar";
-import { DataTable, type ColumnDef } from "@/components/shared/DataTable";
+import { StatCard } from "@/components/shared/StatCard";
 import { StatusBadge } from "@/components/shared/StatusBadge";
+import { EmptyState } from "@/components/shared/EmptyState";
 import { Button } from "@/components/ui/button";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
-import { cn } from "@/lib/utils";
+import { initiateRtoAction, recordRtoReceivedAction } from "@/actions/shipments";
+import type {
+  SerializedCustodySummary,
+  SerializedShipmentSummary,
+} from "@/lib/fulfilment/serializers";
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  PackageCheck,
+  RotateCcw,
+  Truck,
+} from "lucide-react";
 
-interface RtoRecord {
-  id: string;
-  awbNumber: string;
-  orderNumber: string;
-  channel: "AMAZON" | "FLIPKART" | "MEESHO";
-  customerPincode: string;
-  ndrReason: string;
-  attemptsCount: number;
-  codAmount: number;
-  riskScore: "LOW" | "MEDIUM" | "HIGH";
-  status:
-    | "DELIVERY_FAILED_AWAITING_RETRY"
-    | "RTO_IN_PROGRESS"
-    | "RTO_DELIVERED"
-    | "MIXED_DELIVERED_AND_RTO";
-  updatedAt: string;
+interface RtoOverviewClientProps {
+  shipments: SerializedShipmentSummary[];
+  custodyByShipmentId: Record<string, SerializedCustodySummary>;
 }
 
-const RTO_STATUS_TABS = [
-  { id: "all", label: "All RTO Consignments" },
-  { id: "DELIVERY_FAILED_AWAITING_RETRY", label: "Delivery Attempt Failed" },
-  { id: "RTO_IN_PROGRESS", label: "RTO In Progress" },
-  { id: "RTO_DELIVERED", label: "RTO Delivered" },
-  { id: "MIXED_DELIVERED_AND_RTO", label: "Mixed Delivered & RTO" },
-];
-
-export default function RtoOverviewClient() {
-  const [activeTab, setActiveTab] = useState("all");
+export default function RtoOverviewClient({
+  shipments,
+  custodyByShipmentId,
+}: RtoOverviewClientProps) {
+  const router = useRouter();
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedChannel, setSelectedChannel] = useState("all");
   const [selectedStatus, setSelectedStatus] = useState("all");
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
-  const rtoColumns: ColumnDef<RtoRecord>[] = [
-    {
-      header: "AWB / Waybill",
-      accessorKey: "awbNumber",
-      cell: (row) => (
-        <div className="font-mono text-xs font-semibold text-primary">
-          {row.awbNumber}
-        </div>
-      ),
-    },
-    {
-      header: "Order Ref",
-      accessorKey: "orderNumber",
-      cell: (row) => (
-        <span className="font-mono text-xs text-muted-foreground">{row.orderNumber}</span>
-      ),
-    },
-    {
-      header: "Channel",
-      accessorKey: "channel",
-      cell: (row) => (
-        <span className="text-xs font-medium text-foreground">
-          {row.channel === "AMAZON" ? "Amazon" : row.channel === "FLIPKART" ? "Flipkart" : "Meesho"}
-        </span>
-      ),
-    },
-    {
-      header: "NDR Reason",
-      accessorKey: "ndrReason",
-      cell: (row) => (
-        <div className="max-w-[200px] truncate text-xs text-foreground font-medium" title={row.ndrReason}>
-          {row.ndrReason}
-        </div>
-      ),
-    },
-    {
-      header: "Pincode",
-      accessorKey: "customerPincode",
-      cell: (row) => (
-        <span className="font-mono text-xs text-muted-foreground">{row.customerPincode}</span>
-      ),
-    },
-    {
-      header: "Attempts",
-      accessorKey: "attemptsCount",
-      cell: (row) => (
-        <span className="font-mono text-xs text-muted-foreground">{row.attemptsCount} / 3</span>
-      ),
-    },
-    {
-      header: "COD Value",
-      accessorKey: "codAmount",
-      cell: (row) => (
-        <span className="font-mono text-xs font-medium text-foreground">
-          ₹{row.codAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-        </span>
-      ),
-    },
-    {
-      header: "Risk Score",
-      accessorKey: "riskScore",
-      cell: (row) => {
-        const variant = row.riskScore === "HIGH" ? "destructive" : row.riskScore === "MEDIUM" ? "warning" : "success";
-        return <StatusBadge status={row.riskScore} variant={variant} />;
-      },
-    },
-    {
-      header: "RTO Status",
-      accessorKey: "status",
-      cell: (row) => {
-        const variant =
-          row.status === "RTO_DELIVERED"
-            ? "success"
-            : row.status === "DELIVERY_FAILED_AWAITING_RETRY"
-            ? "destructive"
-            : "warning";
-        return <StatusBadge status={row.status} variant={variant} />;
-      },
-    },
-  ];
+  const filteredShipments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return shipments.filter((s) => {
+      if (selectedStatus !== "all" && s.internalStatus !== selectedStatus) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.id.toLowerCase().includes(q) ||
+        (s.awbNumber ?? "").toLowerCase().includes(q) ||
+        (s.carrierName ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [shipments, searchQuery, selectedStatus]);
+
+  const rtoInProgressCount = shipments.filter(
+    (s) =>
+      s.internalStatus === "RTO_IN_PROGRESS" ||
+      s.internalStatus === "MIXED_DELIVERED_AND_RTO"
+  ).length;
+  const rtoDeliveredCount = shipments.filter(
+    (s) => s.internalStatus === "RTO_DELIVERED"
+  ).length;
+  const deliveryFailedCount = shipments.filter(
+    (s) => s.internalStatus === "DELIVERY_FAILED_AWAITING_RETRY"
+  ).length;
+
+  async function handleQuickInitiateRto(shipment: SerializedShipmentSummary) {
+    const custody = custodyByShipmentId[shipment.id];
+    const target = custody?.items.find(
+      (i) => i.deliveryFailedQty > 0 || i.inTransitQty > 0
+    );
+    if (!target || busyId) return;
+
+    const sourceState =
+      target.deliveryFailedQty > 0 ? "FAILED" : "IN_TRANSIT";
+    const qty =
+      sourceState === "FAILED"
+        ? target.deliveryFailedQty
+        : target.inTransitQty;
+
+    setFeedback(null);
+    setBusyId(shipment.id);
+    try {
+      const res = await initiateRtoAction({
+        shipmentId: shipment.id,
+        shipmentItemId: target.shipmentItemId,
+        eventId: `ui_rto_init_${Date.now()}`,
+        qty,
+        sourceState,
+        reason: "Initiated from RTO operations view",
+      });
+      if (!res.success) {
+        setFeedback({ type: "error", text: res.error ?? "Failed to initiate RTO." });
+        return;
+      }
+      setFeedback({ type: "success", text: res.message ?? "RTO initiated." });
+      router.refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleQuickRecordRtoReceived(shipment: SerializedShipmentSummary) {
+    const custody = custodyByShipmentId[shipment.id];
+    const target = custody?.items.find((i) => i.rtoInProgressQty > 0);
+    if (!target || busyId) return;
+
+    setFeedback(null);
+    setBusyId(shipment.id);
+    try {
+      const res = await recordRtoReceivedAction({
+        shipmentId: shipment.id,
+        shipmentItemId: target.shipmentItemId,
+        eventId: `ui_rto_recv_${Date.now()}`,
+        qty: target.rtoInProgressQty,
+        reason: "Received at warehouse from RTO operations view",
+      });
+      if (!res.success) {
+        setFeedback({
+          type: "error",
+          text: res.error ?? "Failed to record RTO receipt.",
+        });
+        return;
+      }
+      setFeedback({ type: "success", text: res.message ?? "RTO receipt recorded." });
+      router.refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   return (
     <AppShell>
       <ContentContainer>
         <PageHeader
-          title="Return to Origin (RTO) Intelligence"
-          description="Track undelivered shipments, monitor high-risk pincodes, analyze non-delivery reports (NDR), and minimize COD losses."
-          breadcrumbs={[
-            { label: "Dashboard", href: "/" },
-            { label: "After Sales", href: "/returns" },
-            { label: "RTO Management" },
-          ]}
+          title="RTO Operations"
+          description="Monitor delivery-failed and in-transit shipments, initiate Return-to-Origin (RTO), and record RTO warehouse receipts."
           actions={
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" asChild>
-                <Link href="/returns">
-                  View Customer Returns
-                </Link>
-              </Button>
-              <Button size="sm" variant="outline" disabled className="text-muted-foreground">
-                <RefreshCw className="mr-2 h-3.5 w-3.5" />
-                Sync NDR Feeds (Phase 3)
-              </Button>
-            </div>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/fulfilment/shipments">
+                <Truck className="mr-1.5 h-4 w-4" />
+                All Shipments
+              </Link>
+            </Button>
           }
         />
 
-        <div className="space-y-6">
-          {/* RTO Risk summary metrics */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard
-              title="Active RTOs"
-              value="0"
-              description="Awaiting warehouse receipt"
-              icon={Truck}
-            />
-            <StatCard
-              title="RTO Rate"
-              value="0.0%"
-              description="Across all marketplace channels"
-              icon={ShieldAlert}
-            />
-            <StatCard
-              title="COD Non-Deliveries"
-              value="0"
-              description="Customer refused upon delivery"
-              icon={AlertTriangle}
-            />
-            <StatCard
-              title="Disputed Freight"
-              value="₹0.00"
-              description="Reverse courier charges to audit"
-              icon={MapPin}
-            />
+        {feedback && (
+          <div
+            className={`flex items-center gap-2 rounded-lg border px-4 py-3 text-sm ${
+              feedback.type === "success"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-red-200 bg-red-50 text-red-700"
+            }`}
+          >
+            {feedback.type === "success" ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
           </div>
+        )}
 
-          {/* Status Navigation Tabs */}
-          <div className="flex border-b border-border overflow-x-auto gap-1">
-            {RTO_STATUS_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={cn(
-                  "px-3.5 py-2 text-xs font-medium border-b-2 whitespace-nowrap transition-colors",
-                  activeTab === tab.id
-                    ? "border-primary text-primary"
-                    : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
-                )}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <StatCard
+            title="Delivery Failed"
+            value={deliveryFailedCount}
+            description="Awaiting retry or RTO initiation"
+            icon={AlertTriangle}
+          />
+          <StatCard
+            title="RTO In Progress"
+            value={rtoInProgressCount}
+            description="Returning from carrier"
+            icon={RotateCcw}
+          />
+          <StatCard
+            title="RTO Received"
+            value={rtoDeliveredCount}
+            description="Returned to seller warehouse"
+            icon={PackageCheck}
+          />
+        </div>
 
-          {/* Filter Bar */}
+        <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
           <SearchFilterBar
-            searchPlaceholder="Search RTOs by AWB, Order ID, Pincode, or Reason..."
             searchValue={searchQuery}
             onSearchChange={setSearchQuery}
-            selectedChannel={selectedChannel}
-            onChannelChange={setSelectedChannel}
             selectedStatus={selectedStatus}
             onStatusChange={setSelectedStatus}
             statusOptions={[
-              { value: "DELIVERY_FAILED_AWAITING_RETRY", label: "Delivery Attempt Failed" },
+              { value: "DELIVERY_FAILED_AWAITING_RETRY", label: "Delivery Failed" },
+              { value: "IN_TRANSIT", label: "In Transit" },
               { value: "RTO_IN_PROGRESS", label: "RTO In Progress" },
               { value: "RTO_DELIVERED", label: "RTO Delivered" },
               { value: "MIXED_DELIVERED_AND_RTO", label: "Mixed Delivered & RTO" },
-              { value: "RETURNED_TO_SELLER", label: "Returned to Seller" },
             ]}
+            searchPlaceholder="Search shipment ID, carrier, AWB..."
           />
-
-          {/* Operational DataTable */}
-          <DataTable<RtoRecord>
-            columns={rtoColumns}
-            data={[]}
-            emptyMessage="No Return to Origin (RTO) cases recorded"
-            emptyDescription="Failed deliveries and Non-Delivery Reports (NDR) from logistics carriers will appear here in real-time."
-          />
-
-          {/* NDR Operational Protection Engine Card */}
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="h-9 w-9 rounded-md bg-primary/10 flex items-center justify-center text-primary">
-                    <ShieldAlert className="h-4.5 w-4.5" />
-                  </div>
-                  <div>
-                    <CardTitle>NDR Prevention & Courier Performance Guard</CardTitle>
-                    <CardDescription>
-                      Automated carrier performance auditing and delivery re-attempt monitoring.
-                    </CardDescription>
-                  </div>
-                </div>
-                <Button variant="outline" size="sm" asChild>
-                  <Link href="/fulfilment/shipments">
-                    View Outbound Shipments
-                    <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-                  </Link>
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-                <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                  <span className="font-semibold text-foreground block mb-1">Real-Time NDR Tracking</span>
-                  <span className="text-muted-foreground leading-relaxed">
-                    Customer delivery re-attempt monitoring with automated SMS and WhatsApp verification prompts.
-                  </span>
-                </div>
-                <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                  <span className="font-semibold text-foreground block mb-1">High-Risk Pincode Profiling</span>
-                  <span className="text-muted-foreground leading-relaxed">
-                    Detects suspicious Cash-on-Delivery (COD) orders with high cancellation history before dispatch.
-                  </span>
-                </div>
-                <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                  <span className="font-semibold text-foreground block mb-1">Reverse Logistics Tracking</span>
-                  <span className="text-muted-foreground leading-relaxed">
-                    Audits returned packages until physical check-in and restocking at your primary warehouse facility.
-                  </span>
-                </div>
-                <div className="p-3 rounded-md bg-muted/40 border border-border/60">
-                  <span className="font-semibold text-foreground block mb-1">Fake Attempt Detection</span>
-                  <span className="text-muted-foreground leading-relaxed">
-                    Flags unattempted doorstep visits by delivery personnel and auto-files SLA breach disputes.
-                  </span>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+          {filteredShipments.length === 0 ? (
+            <EmptyState
+              icon={RotateCcw}
+              title="No active transit or RTO shipments"
+              description="Dispatched, failed-delivery, and RTO shipments appear here once shipments enter carrier custody."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 text-slate-500">
+                  <tr>
+                    <th className="py-2 pr-3">Shipment</th>
+                    <th className="py-2 pr-3">Carrier / AWB</th>
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2 pr-3">RTO / Failed Qty</th>
+                    <th className="py-2">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredShipments.map((s) => {
+                    const custody = custodyByShipmentId[s.id];
+                    const failedQty =
+                      custody?.items.reduce((a, b) => a + b.deliveryFailedQty, 0) ?? 0;
+                    const transitQty =
+                      custody?.items.reduce((a, b) => a + b.inTransitQty, 0) ?? 0;
+                    const rtoProgQty =
+                      custody?.items.reduce((a, b) => a + b.rtoInProgressQty, 0) ?? 0;
+                    const rtoRecvQty =
+                      custody?.items.reduce((a, b) => a + b.rtoReceivedQty, 0) ?? 0;
+                    return (
+                      <tr key={s.id}>
+                        <td className="py-3 pr-3">
+                          <Link
+                            href={`/fulfilment/shipments/${s.id}`}
+                            className="font-mono font-semibold text-indigo-600 hover:underline"
+                          >
+                            {s.id}
+                          </Link>
+                        </td>
+                        <td className="py-3 pr-3">
+                          {s.carrierName ?? "—"} · {s.awbNumber ?? "No AWB"}
+                        </td>
+                        <td className="py-3 pr-3">
+                          <StatusBadge status={s.internalStatus} />
+                        </td>
+                        <td className="py-3 pr-3">
+                          Failed: {failedQty} · Transit: {transitQty} · RTO Prog:{" "}
+                          {rtoProgQty} · RTO Recv: {rtoRecvQty}
+                        </td>
+                        <td className="py-3">
+                          <div className="flex flex-wrap gap-2">
+                            {(failedQty > 0 || transitQty > 0) && (
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                disabled={busyId !== null}
+                                onClick={() => handleQuickInitiateRto(s)}
+                              >
+                                Initiate RTO
+                              </Button>
+                            )}
+                            {rtoProgQty > 0 && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={busyId !== null}
+                                onClick={() => handleQuickRecordRtoReceived(s)}
+                              >
+                                Record RTO Received
+                              </Button>
+                            )}
+                            <Button size="sm" variant="ghost" asChild>
+                              <Link href={`/fulfilment/shipments/${s.id}`}>
+                                Details
+                              </Link>
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </ContentContainer>
     </AppShell>
