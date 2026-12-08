@@ -2653,6 +2653,34 @@ export async function reverseShipmentDispatch(
 
         const dispatchById = new Map(dispatchHistory.map((d) => [d.id, d]));
         const reversalsByParentId = new Map<string, LockedShipmentDispatchItemRow[]>();
+
+        // Phase 3.5 §5.4: Guard ACTIVE ReturnInspectionDispatchAllocation capacity
+        const originalDispatchIds = dispatchHistory
+          .filter((d) => d.entryType === "DISPATCH")
+          .map((d) => d.id);
+        const activeInspectionAllocByDispatchId = new Map<string, number>();
+        if (originalDispatchIds.length > 0) {
+          const activeAllocRows = await tx.$queryRaw<
+            Array<{ shipmentDispatchItemId: string; allocatedQty: number }>
+          >`
+            SELECT a."shipmentDispatchItemId", a."allocatedQty"
+            FROM "ReturnInspectionDispatchAllocation" a
+            JOIN "ReturnInspection" i
+              ON i."workspaceId" = a."workspaceId" AND i."id" = a."returnInspectionId"
+            WHERE a."workspaceId" = ${tenantCtx.workspaceId}
+              AND a."shipmentDispatchItemId" = ANY(${originalDispatchIds}::text[])
+              AND i."status" = 'ACTIVE'
+            ORDER BY a."id" ASC
+            FOR UPDATE OF a
+          `;
+          for (const alloc of activeAllocRows) {
+            activeInspectionAllocByDispatchId.set(
+              alloc.shipmentDispatchItemId,
+              (activeInspectionAllocByDispatchId.get(alloc.shipmentDispatchItemId) ?? 0) +
+                alloc.allocatedQty
+            );
+          }
+        }
         const maxSequenceByShipmentItem = new Map<string, number>();
 
         for (const row of dispatchHistory) {
@@ -2715,6 +2743,17 @@ export async function reverseShipmentDispatch(
             throw new DomainConflictError(
               `Cannot reverse ${line.reverseQty} units; maxReversible(${parentDispatch.id}) = ${custody.maxReversible}`,
               "HANDED_OVER_DISPATCH_NOT_REVERSIBLE"
+            );
+          }
+
+          // Phase 3.5 §5.4: Prevent reversing dispatch units attributed to ACTIVE ReturnInspections
+          const activeAllocatedQty = activeInspectionAllocByDispatchId.get(parentDispatch.id) ?? 0;
+          const priorReversedQty = priorReversals.reduce((sum, r) => sum + r.dispatchQty, 0);
+          const availableAttrQty = parentDispatch.dispatchQty - priorReversedQty - activeAllocatedQty;
+          if (line.reverseQty > availableAttrQty) {
+            throw new DomainConflictError(
+              `Cannot reverse ${line.reverseQty} units on dispatch ${parentDispatch.id}: ${activeAllocatedQty} units are attributed to active return inspections`,
+              "DISPATCH_COST_CAPACITY_CONSUMED"
             );
           }
 

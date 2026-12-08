@@ -49,13 +49,22 @@ const EXPECTED_MVP_MODELS = [
 
 const EXPECTED_PHASE2_MODELS = ["User", "Workspace", "AuditLog", "AuthRateLimit"];
 
+const EXPECTED_PHASE3_5_MODELS = [
+  "ReturnRequest",
+  "ReturnItem",
+  "ReturnShipment",
+  "ReturnShipmentItem",
+  "ReturnInspection",
+  "ReturnInspectionMovement",
+  "ReturnInspectionDispatchAllocation",
+  "QCEvidence",
+  "RefundTransaction",
+  "RefundItem",
+];
+
 const FORBIDDEN_FUTURE_OR_EXCLUDED_MODELS = [
   "Package",
   "DeliveryAttempt",
-  "ReturnRequest",
-  "ReturnItem",
-  "ReturnInspection",
-  "RefundTransaction",
   "SettlementBatch",
   "FinancialTransaction",
   "BankPayout",
@@ -143,14 +152,14 @@ const EXPECTED_ENUM_VALUES = {
 };
 
 test("Batch 2 Schema Models, Enums & Immutability Contract (Offline)", async (t) => {
-  await t.test("generated Prisma client exposes exactly the 4 Phase 2 + 18 MVP models and zero Phase 3.5/3.6/Package models", () => {
+  await t.test("generated Prisma client exposes the 4 Phase 2 + 18 MVP + 10 Phase 3.5 Batch 1 models and zero Phase 3.6/Package models", () => {
     const dmmfModels = Prisma.dmmf.datamodel.models.map((m) => m.name);
-    const expectedAll = [...EXPECTED_PHASE2_MODELS, ...EXPECTED_MVP_MODELS];
+    const expectedAll = [...EXPECTED_PHASE2_MODELS, ...EXPECTED_MVP_MODELS, ...EXPECTED_PHASE3_5_MODELS];
 
     assert.strictEqual(
       dmmfModels.length,
-      22,
-      `Expected exactly 22 models (4 Phase 2 + 18 MVP), found ${dmmfModels.length}: ${dmmfModels.join(", ")}`
+      32,
+      `Expected exactly 32 models (4 Phase 2 + 18 MVP + 10 Phase 3.5 Batch 1), found ${dmmfModels.length}: ${dmmfModels.join(", ")}`
     );
 
     for (const modelName of expectedAll) {
@@ -162,7 +171,7 @@ test("Batch 2 Schema Models, Enums & Immutability Contract (Offline)", async (t)
     }
 
     const dmmfEnums = Prisma.dmmf.datamodel.enums;
-    assert.strictEqual(dmmfEnums.length, 17, "Expected 17 Prisma enums (2 Phase 2 + 15 Batch 2)");
+    assert.strictEqual(dmmfEnums.length, 26, "Expected 26 Prisma enums (2 Phase 2 + 15 Batch 2 + 9 Phase 3.5 Batch 1)");
     for (const [enumName, expectedLabels] of Object.entries(EXPECTED_ENUM_VALUES)) {
       const enumDef = dmmfEnums.find((e) => e.name === enumName);
       assert.ok(enumDef, `Missing Prisma enum ${enumName}`);

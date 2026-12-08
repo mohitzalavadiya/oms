@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { Prisma, ReturnItem, ReturnRequest } from "@prisma/client";
 import {
   PHASE_3_2_AUDIT_ACTIONS,
   correctCarrierHandoverSchema,
@@ -1131,6 +1131,31 @@ async function executeDeliveryTransition(
       metadata: auditMetadata,
     };
 
+    let preResolvedOrderId: string | null = null;
+    let preResolvedOrderItemId: string | null = null;
+    if (spec.action === PHASE_3_2_AUDIT_ACTIONS.DELIVERY_CORRECTED) {
+      const preSi = await prisma.shipmentItem.findUnique({
+        where: {
+          workspaceId_id: {
+            workspaceId: tenantCtx.workspaceId,
+            id: resolvedTarget.shipmentItemId,
+          },
+        },
+        select: {
+          orderItemId: true,
+          shipment: {
+            select: {
+              orderId: true,
+            },
+          },
+        },
+      });
+      if (preSi) {
+        preResolvedOrderId = preSi.shipment.orderId;
+        preResolvedOrderItemId = preSi.orderItemId;
+      }
+    }
+
     let resolvedIdempotentInTx = false;
 
     const exec = await withIdempotency<AuditLogRecordSummary, ExpectedAuditLogIdempotentRequest>({
@@ -1141,6 +1166,30 @@ async function executeDeliveryTransition(
           prisma.$transaction(async (tx) => {
             resolvedIdempotentInTx = false;
             const effectiveEventAt = spec.explicitEventAt ?? new Date();
+
+            // 0. Global Lock Hierarchy (§8.1 / §4.1): for DELIVERY_CORRECTED, lock Order -> OrderItem before Shipment
+            if (
+              spec.action === PHASE_3_2_AUDIT_ACTIONS.DELIVERY_CORRECTED &&
+              preResolvedOrderId &&
+              preResolvedOrderItemId
+            ) {
+              await tx.$queryRaw`
+                SELECT "id"
+                FROM "Order"
+                WHERE "workspaceId" = ${tenantCtx.workspaceId}
+                  AND "id" = ${preResolvedOrderId}
+                FOR UPDATE
+              `;
+              await tx.$queryRaw`
+                SELECT "id"
+                FROM "OrderItem"
+                WHERE "workspaceId" = ${tenantCtx.workspaceId}
+                  AND "orderId" = ${preResolvedOrderId}
+                  AND "id" = ${preResolvedOrderItemId}
+                ORDER BY "id" ASC
+                FOR UPDATE
+              `;
+            }
 
             // 1. Global Lock Hierarchy: Shipment (id ASC) -> ShipmentItem (id ASC)
             const locks = await lockShipmentsAndItemsInAscendingOrderInTx(
@@ -1165,12 +1214,55 @@ async function executeDeliveryTransition(
               );
             }
 
+            if (
+              spec.action === PHASE_3_2_AUDIT_ACTIONS.DELIVERY_CORRECTED &&
+              (lockedShipment.orderId !== preResolvedOrderId ||
+                targetSi.orderItemId !== preResolvedOrderItemId)
+            ) {
+              throw new DomainConflictError(
+                "Shipment order lineage changed concurrently; please retry",
+                "SHIPMENT_LINEAGE_CHANGED"
+              );
+            }
+
             // 2. Global Lock Hierarchy: ShipmentDispatchItem (id ASC)
             const lockedDispatches = await lockShipmentDispatchItemsForItemsInTx(
               tx,
               tenantCtx.workspaceId,
               targetShipmentItems.map((si) => si.id)
             );
+
+            // 2b. Global Lock Hierarchy (§4.1 / §8.2): for DELIVERY_CORRECTED, lock ReturnRequest -> ReturnItem (ASC) before AuditLog
+            let lockedReturnRequests: ReturnRequest[] = [];
+            let lockedReturnItems: ReturnItem[] = [];
+            if (spec.action === PHASE_3_2_AUDIT_ACTIONS.DELIVERY_CORRECTED) {
+              const reqRefs = await tx.$queryRaw<Array<{ returnRequestId: string }>>`
+                SELECT DISTINCT "returnRequestId"
+                FROM "ReturnItem"
+                WHERE "workspaceId" = ${tenantCtx.workspaceId}
+                  AND "orderItemId" = ${targetSi.orderItemId}
+                ORDER BY "returnRequestId" ASC
+              `;
+              const reqIds = reqRefs.map((r) => r.returnRequestId);
+              if (reqIds.length > 0) {
+                lockedReturnRequests = await tx.$queryRaw<ReturnRequest[]>`
+                  SELECT *
+                  FROM "ReturnRequest"
+                  WHERE "workspaceId" = ${tenantCtx.workspaceId}
+                    AND "id" = ANY(${reqIds}::text[])
+                  ORDER BY "id" ASC
+                  FOR UPDATE
+                `;
+                lockedReturnItems = await tx.$queryRaw<ReturnItem[]>`
+                  SELECT *
+                  FROM "ReturnItem"
+                  WHERE "workspaceId" = ${tenantCtx.workspaceId}
+                    AND "returnRequestId" = ANY(${reqIds}::text[])
+                  ORDER BY "id" ASC
+                  FOR UPDATE
+                `;
+              }
+            }
 
             // 3. Global Lock Hierarchy: AuditLog (id ASC) for all dispatches on the shipment
             const allDispatchIds = lockedDispatches
@@ -1305,6 +1397,49 @@ async function executeDeliveryTransition(
                 projected: targetProjected,
                 effectiveEventAt,
               });
+
+            // Phase 3.5 §4.1 Cross-Pool Guard: DELIVERY_CORRECTED must not reduce deliveredQty below active CIR reservations
+            if (
+              spec.action === PHASE_3_2_AUDIT_ACTIONS.DELIVERY_CORRECTED &&
+              itemDeltas.deliveredQtyDelta < 0
+            ) {
+              const allOrderItemShipments = await tx.shipmentItem.findMany({
+                where: {
+                  workspaceId: tenantCtx.workspaceId,
+                  orderItemId: targetSi.orderItemId,
+                },
+                select: {
+                  deliveredQty: true,
+                },
+              });
+              const totalDeliveredForOrderItem = allOrderItemShipments.reduce(
+                (sum, row) => sum + row.deliveredQty,
+                0
+              );
+              const reqById = new Map(lockedReturnRequests.map((r) => [r.id, r]));
+              const activeCirQty = lockedReturnItems.reduce((sum, ri) => {
+                if (ri.orderItemId !== targetSi.orderItemId) return sum;
+                const parentReq = reqById.get(ri.returnRequestId);
+                if (
+                  parentReq &&
+                  parentReq.returnType === "CUSTOMER_RETURN" &&
+                  parentReq.status !== "CANCELLED" &&
+                  parentReq.status !== "REJECTED"
+                ) {
+                  return sum + ri.expectedQty;
+                }
+                return sum;
+              }, 0);
+
+              if (totalDeliveredForOrderItem + itemDeltas.deliveredQtyDelta < activeCirQty) {
+                throw new DomainConflictError(
+                  `Cannot reduce delivered quantity (${totalDeliveredForOrderItem} -> ${
+                    totalDeliveredForOrderItem + itemDeltas.deliveredQtyDelta
+                  }) below active customer return quantity (${activeCirQty})`,
+                  "DELIVERY_CORRECTION_BELOW_ACTIVE_CIR"
+                );
+              }
+            }
 
             const nextHandedOverQty = targetSi.handedOverQty + itemDeltas.handedOverQtyDelta;
             const nextDeliveredQty = targetSi.deliveredQty + itemDeltas.deliveredQtyDelta;

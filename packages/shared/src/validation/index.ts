@@ -1573,3 +1573,241 @@ export const ensureMeeshoManualImportProfileInputSchema = createStrictDtoSchema(
   mappingProfile: meeshoColumnMappingSchema.notRequired().default(undefined),
   importOptions: meeshoImportOptionsSchema.notRequired().default(undefined),
 });
+
+// =============================================================================
+// Phase 3.5 Batch 2: Returns Intake, Parcels & Physical Receipt Schemas
+// =============================================================================
+
+export const createReturnRequestItemSchema = createStrictDtoSchema({
+  orderItemId: nonEmptyIdentifierValidation("orderItemId"),
+  expectedQty: positiveSafeIntValidation("expectedQty"),
+  reasonNotes: Yup.string().trim().max(500).nullable().optional(),
+});
+
+export const createReturnRequestInputSchema = createStrictDtoSchema({
+  orderId: nonEmptyIdentifierValidation("orderId"),
+  returnNumber: Yup.string().trim().min(1).max(80).optional(),
+  marketplaceAccountId: Yup.string().trim().min(1).max(128).nullable().optional(),
+  externalReturnId: Yup.string().trim().min(1).max(128).nullable().optional(),
+  reasonCode: Yup.string().trim().min(1).max(64).nullable().optional(),
+  reasonNotes: Yup.string().trim().max(1000).nullable().optional(),
+  autoApprove: Yup.boolean().optional(),
+  items: Yup.array()
+    .of(createReturnRequestItemSchema)
+    .min(1, "At least one return item is required")
+    .max(500, "Too many return items")
+    .required("items is required"),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const createReturnFromRtoInputSchema = createStrictDtoSchema({
+  shipmentId: nonEmptyIdentifierValidation("shipmentId"),
+  shipmentItemId: nonEmptyIdentifierValidation("shipmentItemId"),
+  sourceDeliveryAuditLogId: nonEmptyIdentifierValidation("sourceDeliveryAuditLogId"),
+  returnNumber: Yup.string().trim().min(1).max(80).optional(),
+  reasonNotes: Yup.string().trim().max(1000).nullable().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const upsertReturnShipmentItemSchema = createStrictDtoSchema({
+  returnItemId: nonEmptyIdentifierValidation("returnItemId"),
+  expectedQty: positiveSafeIntValidation("expectedQty"),
+  shippedQty: nonNegativeSafeIntValidation("shippedQty").optional(),
+});
+
+export const upsertReturnShipmentInputSchema = createStrictDtoSchema({
+  returnRequestId: nonEmptyIdentifierValidation("returnRequestId"),
+  returnShipmentId: Yup.string().trim().min(1).max(128).nullable().optional(),
+  carrierName: Yup.string().trim().min(1).max(120).required("carrierName is required"),
+  awbNumber: Yup.string().trim().min(1).max(120).nullable().optional(),
+  trackingUrl: Yup.string().trim().url("trackingUrl must be a valid URL").max(500).nullable().optional(),
+  status: Yup.string()
+    .oneOf(["PENDING", "IN_TRANSIT", "DELIVERED", "LOST", "CANCELLED"], "Invalid return shipment status")
+    .optional(),
+  notes: Yup.string().trim().max(1000).nullable().optional(),
+  items: Yup.array().of(upsertReturnShipmentItemSchema).max(500).optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const recordReturnReceiptLineSchema = createStrictDtoSchema({
+  returnShipmentItemId: nonEmptyIdentifierValidation("returnShipmentItemId"),
+  receivedQtyDelta: positiveSafeIntValidation("receivedQtyDelta"),
+});
+
+export const recordReturnReceiptInputSchema = createStrictDtoSchema({
+  returnRequestId: nonEmptyIdentifierValidation("returnRequestId"),
+  lines: Yup.array()
+    .of(recordReturnReceiptLineSchema)
+    .min(1, "At least one receipt line is required")
+    .max(500, "Too many receipt lines")
+    .required("lines is required"),
+  notes: Yup.string().trim().max(1000).nullable().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const closeShortReceiptLineSchema = createStrictDtoSchema({
+  returnShipmentItemId: nonEmptyIdentifierValidation("returnShipmentItemId"),
+  shortReceivedQtyDelta: positiveSafeIntValidation("shortReceivedQtyDelta").optional(),
+});
+
+export const closeShortReceiptInputSchema = createStrictDtoSchema({
+  returnRequestId: nonEmptyIdentifierValidation("returnRequestId"),
+  returnShipmentId: nonEmptyIdentifierValidation("returnShipmentId"),
+  lines: Yup.array().of(closeShortReceiptLineSchema).max(500).optional(),
+  reason: Yup.string().trim().max(1000).nullable().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export type CreateReturnRequestInput = Yup.InferType<typeof createReturnRequestInputSchema>;
+export type CreateReturnFromRtoInput = Yup.InferType<typeof createReturnFromRtoInputSchema>;
+export type UpsertReturnShipmentInput = Yup.InferType<typeof upsertReturnShipmentInputSchema>;
+export type RecordReturnReceiptInput = Yup.InferType<typeof recordReturnReceiptInputSchema>;
+export type CloseShortReceiptInput = Yup.InferType<typeof closeShortReceiptInputSchema>;
+
+// =============================================================================
+// Phase 3.5 Batch 3: QC Inspection, Evidence & Refund Schemas
+// =============================================================================
+
+export const recordReturnInspectionInputSchema = createStrictDtoSchema({
+  returnItemId: nonEmptyIdentifierValidation("returnItemId"),
+  warehouseId: nonEmptyIdentifierValidation("warehouseId").optional(),
+  disposition: Yup.string()
+    .oneOf(
+      ["RESTOCK", "DAMAGED", "REPAIR", "QUARANTINE", "SCRAP", "CLAIM_REJECTED"],
+      "Invalid QC disposition"
+    )
+    .required("disposition is required"),
+  inspectedQty: positiveSafeIntValidation("inspectedQty"),
+  rejectedCustodyStatus: Yup.string()
+    .oneOf(["HELD_REJECTED_CUSTODY"], "Initial rejectedCustodyStatus must be HELD_REJECTED_CUSTODY")
+    .nullable()
+    .optional(),
+  notes: Yup.string().trim().max(1000).nullable().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const reverseReturnInspectionInputSchema = createStrictDtoSchema({
+  returnInspectionId: nonEmptyIdentifierValidation("returnInspectionId"),
+  reason: Yup.string().trim().max(1000).nullable().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const recordRejectedClaimCustodyOutcomeInputSchema = createStrictDtoSchema({
+  returnInspectionId: nonEmptyIdentifierValidation("returnInspectionId"),
+  rejectedCustodyStatus: Yup.string()
+    .oneOf(
+      ["RETURNED_TO_BUYER", "RETURNED_TO_MARKETPLACE", "DISPOSED_BY_SELLER"],
+      "Invalid rejectedCustodyStatus outcome"
+    )
+    .required("rejectedCustodyStatus is required"),
+  notes: Yup.string().trim().max(1000).nullable().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const uploadQcEvidenceInputSchema = createStrictDtoSchema({
+  returnInspectionId: nonEmptyIdentifierValidation("returnInspectionId"),
+  mimeType: Yup.string()
+    .oneOf(["image/jpeg", "image/png", "image/webp", "application/pdf"], "Unsupported MIME type")
+    .required("mimeType is required"),
+  fileSizeBytes: Yup.number()
+    .integer("fileSizeBytes must be an integer")
+    .min(1, "fileSizeBytes must be positive")
+    .max(5 * 1024 * 1024, "QC evidence file exceeds 5 MB limit")
+    .required("fileSizeBytes is required"),
+  caption: Yup.string().trim().max(500).nullable().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const getQcEvidenceSignedUrlInputSchema = createStrictDtoSchema({
+  qcEvidenceId: nonEmptyIdentifierValidation("qcEvidenceId"),
+  expiresInSeconds: Yup.number()
+    .integer("expiresInSeconds must be an integer")
+    .min(30, "expiresInSeconds must be at least 30")
+    .max(900, "expiresInSeconds must be at most 900")
+    .optional(),
+});
+
+export const createRefundItemInputSchema = createStrictDtoSchema({
+  orderItemId: nonEmptyIdentifierValidation("orderItemId"),
+  returnItemId: Yup.string().trim().min(1).max(128).nullable().optional(),
+  quantity: positiveSafeIntValidation("quantity"),
+  amount: nonNegativeInrAmountValidation.test(
+    "positive-inr",
+    "amount must be greater than 0.00",
+    (v) => v !== undefined && Number(v) > 0
+  ),
+});
+
+export const createRefundTransactionInputSchema = createStrictDtoSchema({
+  orderId: nonEmptyIdentifierValidation("orderId"),
+  returnRequestId: Yup.string().trim().min(1).max(128).nullable().optional(),
+  marketplaceAccountId: Yup.string().trim().min(1).max(128).nullable().optional(),
+  externalRefundId: Yup.string().trim().min(1).max(128).nullable().optional(),
+  permittedHeaderAdjustmentAmount: nonNegativeInrAmountValidation.optional(),
+  headerAdjustmentReason: Yup.string().trim().max(500).nullable().optional(),
+  prepaidCaptureVerified: Yup.boolean().optional(),
+  prepaidCaptureReference: Yup.string().trim().min(1).max(200).nullable().optional(),
+  marketplaceContractualEvidence: Yup.string().trim().min(1).max(200).nullable().optional(),
+  items: Yup.array()
+    .of(createRefundItemInputSchema)
+    .min(1, "At least one refund item is required")
+    .max(500, "Too many refund items")
+    .required("items is required"),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const updateRefundStatusInputSchema = createStrictDtoSchema({
+  refundTransactionId: nonEmptyIdentifierValidation("refundTransactionId"),
+  nextStatus: Yup.string()
+    .oneOf(["APPROVED", "REJECTED", "PENDING", "INITIATED", "COMPLETED", "FAILED"], "Invalid refund status")
+    .required("nextStatus is required"),
+  failureReason: Yup.string().trim().max(500).nullable().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const updateRefundDisputeStatusInputSchema = createStrictDtoSchema({
+  refundTransactionId: nonEmptyIdentifierValidation("refundTransactionId"),
+  disputeStatus: Yup.string()
+    .oneOf(["NONE", "DISPUTED"], "disputeStatus must be NONE or DISPUTED")
+    .required("disputeStatus is required"),
+  disputedAmount: nonNegativeInrAmountValidation,
+  reason: Yup.string().trim().max(500).nullable().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const recordRefundRecoveryAllocationSchema = createStrictDtoSchema({
+  refundItemId: nonEmptyIdentifierValidation("refundItemId"),
+  amount: nonNegativeInrAmountValidation,
+});
+
+export const recordRefundRecoveryInputSchema = createStrictDtoSchema({
+  refundTransactionId: nonEmptyIdentifierValidation("refundTransactionId"),
+  recoveryReference: Yup.string().trim().min(1).max(128).required("recoveryReference is required"),
+  recoveryAmount: nonNegativeInrAmountValidation.test(
+    "positive-inr",
+    "recoveryAmount must be greater than 0.00",
+    (v) => v !== undefined && Number(v) > 0
+  ),
+  headerAdjustmentRecoveryAmount: nonNegativeInrAmountValidation.optional(),
+  itemAllocations: Yup.array()
+    .of(recordRefundRecoveryAllocationSchema)
+    .max(500, "Too many recovery allocations")
+    .optional(),
+  nextDisputedAmount: nonNegativeInrAmountValidation.optional(),
+  notes: Yup.string().trim().max(500).nullable().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export type RecordReturnInspectionInput = Yup.InferType<typeof recordReturnInspectionInputSchema>;
+export type ReverseReturnInspectionInput = Yup.InferType<typeof reverseReturnInspectionInputSchema>;
+export type RecordRejectedClaimCustodyOutcomeInput = Yup.InferType<
+  typeof recordRejectedClaimCustodyOutcomeInputSchema
+>;
+export type UploadQcEvidenceInput = Yup.InferType<typeof uploadQcEvidenceInputSchema>;
+export type GetQcEvidenceSignedUrlInput = Yup.InferType<typeof getQcEvidenceSignedUrlInputSchema>;
+export type CreateRefundTransactionInput = Yup.InferType<typeof createRefundTransactionInputSchema>;
+export type UpdateRefundStatusInput = Yup.InferType<typeof updateRefundStatusInputSchema>;
+export type UpdateRefundDisputeStatusInput = Yup.InferType<
+  typeof updateRefundDisputeStatusInputSchema
+>;
+export type RecordRefundRecoveryInput = Yup.InferType<typeof recordRefundRecoveryInputSchema>;

@@ -119,6 +119,60 @@ export {
 } from "./delivery-event.service";
 
 export {
+  createReturnRequest,
+  createReturnFromRto,
+  upsertReturnShipment,
+  recordReturnReceipt,
+  closeShortReceipt,
+  getReturnRequestById,
+  listReturnRequests,
+  getReturnRequestDetail,
+  type ListReturnRequestsOptions,
+  type ReturnRequestWithDetails,
+  type ReturnMutationResult,
+  type ReturnShipmentMutationResult,
+} from "./return.service";
+
+export {
+  detectQcEvidenceMimeFromMagicBytes,
+  validateQcEvidenceBinary,
+  createDefaultSupabaseQcEvidenceStorage,
+  recordReturnInspection,
+  reverseReturnInspection,
+  recordRejectedClaimCustodyOutcome,
+  uploadQcEvidence,
+  getQcEvidenceSignedUrl,
+  listQcQueueAndInspections,
+  getReturnInspectionDetail,
+  type ListQcQueueOptions,
+  type AllowedQcEvidenceMimeType,
+  type QcEvidenceStorageAdapter,
+  type ReturnInspectionWithDetails,
+  type ReturnInspectionMutationResult,
+  type QcEvidenceUploadResult,
+  type QcEvidenceSignedUrlResult,
+} from "./qc-inspection.service";
+
+export {
+  toPaise,
+  paiseToDecimal,
+  computeOrderItemRefundableCeilings,
+  resolveApprovedOrderRefundCeilingPaise,
+  recordRefundTransaction,
+  updateRefundStatus,
+  updateRefundDisputeStatus,
+  recordRefundRecovery,
+  listRefundTransactions,
+  getOrderRefundEligibilitySummary,
+  getRefundTransactionDetail,
+  type ListRefundTransactionsOptions,
+  type OrderItemCeilingDetail,
+  type OrderRefundAllocationSummary,
+  type RefundTransactionWithItems,
+  type RefundMutationResult,
+} from "./refund.service";
+
+export {
   enqueueSyncJob,
   claimPendingSyncJobs,
   assertSyncJobExecutable,

@@ -258,6 +258,16 @@ export default function OrderDetailClient({
                   All Orders
                 </Link>
               </Button>
+              <Button variant="outline" size="sm" asChild>
+                <Link href={`/returns?orderId=${encodeURIComponent(order.id)}`}>
+                  Returns
+                </Link>
+              </Button>
+              <Button variant="outline" size="sm" asChild>
+                <Link href={`/returns/refunds?orderId=${encodeURIComponent(order.id)}`}>
+                  Refunds
+                </Link>
+              </Button>
               {order.orderStatus === "PENDING" && (
                 <>
                   <Button

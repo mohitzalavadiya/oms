@@ -113,6 +113,16 @@ export const NAVIGATION_SECTIONS: NavSection[] = [
         icon: RotateCcw,
       },
       {
+        title: "QC Inspections",
+        href: "/returns/qc",
+        icon: ClipboardList,
+      },
+      {
+        title: "Refunds",
+        href: "/returns/refunds",
+        icon: Receipt,
+      },
+      {
         title: "RTO Management",
         href: "/returns/rto",
         icon: Undo2,

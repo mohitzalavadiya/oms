@@ -4,6 +4,7 @@ import {
   type InventoryBalance,
   type InventoryMovement,
   type MovementSourceType,
+  type QcDisposition,
   type StockBucket,
 } from "@prisma/client";
 import {
@@ -1527,4 +1528,481 @@ export async function listWorkspaceInventoryBalances(
   }
 
   return enriched;
+}
+
+// =============================================================================
+// Phase 3.5 Batch 1: Return QC Ledger & Deterministic Replay Helpers
+// =============================================================================
+
+export interface LedgerVector {
+  onHandQty: number;
+  damagedQty: number;
+  reservedQty: number;
+  safetyStockQty: number;
+}
+
+export interface ReturnQcDispositionMovementParams {
+  warehouseId: string;
+  productVariantId: string;
+  returnInspectionId: string;
+  disposition: QcDisposition;
+  qty: number;
+  idempotencyKey: string;
+  sourceEventId?: string;
+  notes?: string | null;
+}
+
+export interface ReturnQcDispositionMovementResult {
+  balance: InventoryBalance;
+  movements: InventoryMovement[];
+}
+
+export interface ReplayInspectionReversalResult {
+  beforeVector: LedgerVector;
+  afterVector: LedgerVector;
+  minReservableSinceInspection: number;
+  minDamagedSinceInspection: number;
+  finalVector: LedgerVector;
+}
+
+export interface ReturnQcReversalPair {
+  originalMovementId: string;
+  reversalMovement: InventoryMovement;
+}
+
+export interface ReturnQcReversalResult {
+  balance: InventoryBalance;
+  pairs: ReturnQcReversalPair[];
+  replay: ReplayInspectionReversalResult;
+}
+
+function addToVector(vector: LedgerVector, bucket: StockBucket, delta: number): void {
+  switch (bucket) {
+    case "ON_HAND":
+      vector.onHandQty += delta;
+      break;
+    case "DAMAGED":
+      vector.damagedQty += delta;
+      break;
+    case "RESERVED":
+      vector.reservedQty += delta;
+      break;
+    case "SAFETY_STOCK":
+      vector.safetyStockQty += delta;
+      break;
+  }
+}
+
+function getFromVector(vector: LedgerVector, bucket: StockBucket): number {
+  switch (bucket) {
+    case "ON_HAND":
+      return vector.onHandQty;
+    case "DAMAGED":
+      return vector.damagedQty;
+    case "RESERVED":
+      return vector.reservedQty;
+    case "SAFETY_STOCK":
+      return vector.safetyStockQty;
+  }
+}
+
+function cloneVector(vector: LedgerVector): LedgerVector {
+  return {
+    onHandQty: vector.onHandQty,
+    damagedQty: vector.damagedQty,
+    reservedQty: vector.reservedQty,
+    safetyStockQty: vector.safetyStockQty,
+  };
+}
+
+function computeVectorReservable(vector: LedgerVector): number {
+  return vector.onHandQty - vector.damagedQty - vector.reservedQty;
+}
+
+/**
+ * Pure deterministic §5.3 full-vector ledger replay starting from zero-initialized
+ * `(0, 0, 0, 0)` origin across all movements ordered by `(createdAt ASC, id ASC)`.
+ */
+export function replayInventoryLedgerHistory(params: {
+  movements: ReadonlyArray<{
+    id: string;
+    stockBucket: StockBucket;
+    qtyDelta: number;
+    beforeQty: number;
+    afterQty: number;
+    sourceEventType: MovementSourceType;
+    sourceEntityId: string;
+    sourceEventId: string;
+    createdAt: Date;
+  }>;
+  originalMovementIds: readonly string[];
+  currentBalance: LedgerVector;
+}): ReplayInspectionReversalResult {
+  if (params.movements.length === 0) {
+    throw new InvalidInventoryInvariantError(
+      "Cannot verify fungible baseline: inventory ledger has no movements",
+      "INSPECTION_REVERSAL_LEDGER_INCONSISTENT"
+    );
+  }
+  if (params.originalMovementIds.length === 0) {
+    throw new InvalidInventoryInvariantError(
+      "Cannot verify fungible baseline: no original inspection movements provided",
+      "INSPECTION_REVERSAL_LEDGER_INCONSISTENT"
+    );
+  }
+
+  const origIdSet = new Set(params.originalMovementIds);
+  const matchedOrigIds = new Set<string>();
+  const running: LedgerVector = {
+    onHandQty: 0,
+    damagedQty: 0,
+    reservedQty: 0,
+    safetyStockQty: 0,
+  };
+
+  let beforeVector: LedgerVector | null = null;
+  let afterVector: LedgerVector | null = null;
+  let seenAllOriginal = false;
+  let minReservableSinceInspection = Number.POSITIVE_INFINITY;
+  let minDamagedSinceInspection = Number.POSITIVE_INFINITY;
+
+  // Group movements from the same atomic event so multi-bucket transitions are evaluated at tx boundaries.
+  let idx = 0;
+  while (idx < params.movements.length) {
+    const first = params.movements[idx]!;
+    const groupStartVector = cloneVector(running);
+    let groupEndIdx = idx;
+    let groupTouchesOriginal = false;
+
+    while (groupEndIdx < params.movements.length) {
+      const m = params.movements[groupEndIdx]!;
+      const sameGroup =
+        m.sourceEventType === first.sourceEventType &&
+        m.sourceEntityId === first.sourceEntityId &&
+        m.sourceEventId === first.sourceEventId &&
+        m.createdAt.getTime() === first.createdAt.getTime();
+      if (!sameGroup) {
+        break;
+      }
+
+      const expectedBefore = getFromVector(running, m.stockBucket);
+      if (m.beforeQty !== expectedBefore) {
+        throw new InvalidInventoryInvariantError(
+          `Ledger continuity mismatch on movement ${m.id}: expected beforeQty ${expectedBefore}, found ${m.beforeQty}`,
+          "INSPECTION_REVERSAL_LEDGER_INCONSISTENT"
+        );
+      }
+      const expectedAfter = expectedBefore + m.qtyDelta;
+      if (m.afterQty !== expectedAfter || m.afterQty < 0) {
+        throw new InvalidInventoryInvariantError(
+          `Ledger afterQty invariant failed on movement ${m.id}: ${m.afterQty}`,
+          "INSPECTION_REVERSAL_LEDGER_INCONSISTENT"
+        );
+      }
+
+      addToVector(running, m.stockBucket, m.qtyDelta);
+
+      if (origIdSet.has(m.id)) {
+        matchedOrigIds.add(m.id);
+        groupTouchesOriginal = true;
+      }
+
+      groupEndIdx += 1;
+    }
+
+    if (groupTouchesOriginal) {
+      if (beforeVector === null) {
+        beforeVector = groupStartVector;
+      }
+      if (matchedOrigIds.size === origIdSet.size && !seenAllOriginal) {
+        seenAllOriginal = true;
+        afterVector = cloneVector(running);
+        minReservableSinceInspection = computeVectorReservable(afterVector);
+        minDamagedSinceInspection = afterVector.damagedQty;
+      }
+    } else if (seenAllOriginal) {
+      const reservable = computeVectorReservable(running);
+      if (reservable < minReservableSinceInspection) {
+        minReservableSinceInspection = reservable;
+      }
+      if (running.damagedQty < minDamagedSinceInspection) {
+        minDamagedSinceInspection = running.damagedQty;
+      }
+    }
+
+    idx = groupEndIdx;
+  }
+
+  if (matchedOrigIds.size !== origIdSet.size || beforeVector === null || afterVector === null) {
+    throw new InvalidInventoryInvariantError(
+      "Original inspection movement(s) missing from inventory ledger history",
+      "INSPECTION_REVERSAL_LEDGER_INCONSISTENT"
+    );
+  }
+
+  if (
+    running.onHandQty !== params.currentBalance.onHandQty ||
+    running.damagedQty !== params.currentBalance.damagedQty ||
+    running.reservedQty !== params.currentBalance.reservedQty ||
+    running.safetyStockQty !== params.currentBalance.safetyStockQty
+  ) {
+    throw new InvalidInventoryInvariantError(
+      "Replayed ledger vector does not reconcile with stored InventoryBalance",
+      "INSPECTION_REVERSAL_LEDGER_INCONSISTENT"
+    );
+  }
+
+  return {
+    beforeVector,
+    afterVector,
+    minReservableSinceInspection,
+    minDamagedSinceInspection,
+    finalVector: cloneVector(running),
+  };
+}
+
+/**
+ * Posts atomic Phase 3.5 §5.1 QC disposition inventory movements inside an active
+ * transaction where `InventoryBalance` is already locked `FOR UPDATE`.
+ */
+export async function applyReturnQcDispositionMovementsInTx(
+  tx: Prisma.TransactionClient,
+  tenantCtx: TenantContext,
+  lockedBalance: InventoryBalance,
+  params: ReturnQcDispositionMovementParams
+): Promise<ReturnQcDispositionMovementResult> {
+  if (!Number.isSafeInteger(params.qty) || params.qty <= 0) {
+    throw new DomainValidationError("QC inspected quantity must be a positive integer");
+  }
+
+  if (params.disposition === "CLAIM_REJECTED") {
+    return {
+      balance: lockedBalance,
+      movements: [],
+    };
+  }
+
+  const sourceEventId = params.sourceEventId ?? params.idempotencyKey;
+  const movements: InventoryMovement[] = [];
+  let balance = lockedBalance;
+
+  if (params.disposition === "RESTOCK") {
+    const res = await applyLockedBucketMovementInTx(tx, tenantCtx, balance, {
+      warehouseId: params.warehouseId,
+      productVariantId: params.productVariantId,
+      stockBucket: "ON_HAND",
+      qtyDelta: params.qty,
+      sourceEventType: "RETURN_RESTOCK",
+      sourceEntityType: "ReturnInspection",
+      sourceEntityId: params.returnInspectionId,
+      sourceEventId,
+      idempotencyKey: `${params.idempotencyKey}:restock:on_hand`,
+      notes: params.notes ?? null,
+    });
+    return { balance: res.balance, movements: [res.movement] };
+  }
+
+  // DAMAGED, REPAIR, QUARANTINE, and SCRAP all begin with ON_HAND +q then DAMAGED +q
+  const onHandIn = await applyLockedBucketMovementInTx(tx, tenantCtx, balance, {
+    warehouseId: params.warehouseId,
+    productVariantId: params.productVariantId,
+    stockBucket: "ON_HAND",
+    qtyDelta: params.qty,
+    sourceEventType: "RETURN_DAMAGED",
+    sourceEntityType: "ReturnInspection",
+    sourceEntityId: params.returnInspectionId,
+    sourceEventId,
+    idempotencyKey: `${params.idempotencyKey}:damaged:on_hand`,
+    notes: params.notes ?? null,
+  });
+  balance = onHandIn.balance;
+  movements.push(onHandIn.movement);
+
+  const damagedIn = await applyLockedBucketMovementInTx(tx, tenantCtx, balance, {
+    warehouseId: params.warehouseId,
+    productVariantId: params.productVariantId,
+    stockBucket: "DAMAGED",
+    qtyDelta: params.qty,
+    sourceEventType: "RETURN_DAMAGED",
+    sourceEntityType: "ReturnInspection",
+    sourceEntityId: params.returnInspectionId,
+    sourceEventId,
+    idempotencyKey: `${params.idempotencyKey}:damaged:damaged`,
+    notes: params.notes ?? null,
+  });
+  balance = damagedIn.balance;
+  movements.push(damagedIn.movement);
+
+  if (params.disposition === "SCRAP") {
+    // D3.5-2: Atomic RETURN_DAMAGED +q followed by DAMAGE_WRITEOFF -q (DAMAGED first so damagedQty <= onHandQty holds)
+    const damagedOut = await applyLockedBucketMovementInTx(tx, tenantCtx, balance, {
+      warehouseId: params.warehouseId,
+      productVariantId: params.productVariantId,
+      stockBucket: "DAMAGED",
+      qtyDelta: -params.qty,
+      sourceEventType: "DAMAGE_WRITEOFF",
+      sourceEntityType: "ReturnInspection",
+      sourceEntityId: params.returnInspectionId,
+      sourceEventId,
+      idempotencyKey: `${params.idempotencyKey}:scrap_writeoff:damaged`,
+      notes: params.notes ?? null,
+    });
+    balance = damagedOut.balance;
+    movements.push(damagedOut.movement);
+
+    const onHandOut = await applyLockedBucketMovementInTx(tx, tenantCtx, balance, {
+      warehouseId: params.warehouseId,
+      productVariantId: params.productVariantId,
+      stockBucket: "ON_HAND",
+      qtyDelta: -params.qty,
+      sourceEventType: "DAMAGE_WRITEOFF",
+      sourceEntityType: "ReturnInspection",
+      sourceEntityId: params.returnInspectionId,
+      sourceEventId,
+      idempotencyKey: `${params.idempotencyKey}:scrap_writeoff:on_hand`,
+      notes: params.notes ?? null,
+    });
+    balance = onHandOut.balance;
+    movements.push(onHandOut.movement);
+  }
+
+  return { balance, movements };
+}
+
+/**
+ * Verifies §5.3 deterministic fungible baseline under held `InventoryBalance FOR UPDATE`
+ * before permitting a QC inspection reversal.
+ */
+export async function replayAndVerifyInspectionReversalBaselineInTx(
+  tx: Prisma.TransactionClient,
+  lockedBalance: InventoryBalance,
+  params: {
+    disposition: QcDisposition;
+    inspectedQty: number;
+    originalMovementIds: readonly string[];
+  }
+): Promise<ReplayInspectionReversalResult> {
+  if (params.disposition === "SCRAP") {
+    throw new InvalidInventoryInvariantError(
+      "SCRAP disposition is irreversible once written off",
+      "INSPECTION_REVERSAL_SCRAP_IRREVERSIBLE"
+    );
+  }
+
+  const allMovements = await tx.inventoryMovement.findMany({
+    where: {
+      workspaceId: lockedBalance.workspaceId,
+      warehouseId: lockedBalance.warehouseId,
+      productVariantId: lockedBalance.productVariantId,
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      stockBucket: true,
+      qtyDelta: true,
+      beforeQty: true,
+      afterQty: true,
+      sourceEventType: true,
+      sourceEntityId: true,
+      sourceEventId: true,
+      createdAt: true,
+    },
+  });
+
+  const replay = replayInventoryLedgerHistory({
+    movements: allMovements,
+    originalMovementIds: params.originalMovementIds,
+    currentBalance: lockedBalance,
+  });
+
+  if (params.disposition === "RESTOCK") {
+    const afterReservable = computeVectorReservable(replay.afterVector);
+    if (
+      replay.minReservableSinceInspection < afterReservable ||
+      computeInternalReservableQty(lockedBalance) < params.inspectedQty
+    ) {
+      throw new InvalidInventoryInvariantError(
+        "Cannot reverse RESTOCK inspection: restocked reservable quantity was consumed or reserved after inspection",
+        "INSPECTION_REVERSAL_STOCK_CONSUMED"
+      );
+    }
+  } else if (
+    params.disposition === "DAMAGED" ||
+    params.disposition === "REPAIR" ||
+    params.disposition === "QUARANTINE"
+  ) {
+    if (
+      replay.minDamagedSinceInspection < replay.afterVector.damagedQty ||
+      lockedBalance.damagedQty < params.inspectedQty ||
+      lockedBalance.onHandQty < params.inspectedQty
+    ) {
+      throw new InvalidInventoryInvariantError(
+        "Cannot reverse damaged/hold inspection: damaged quantity was corrected or written off after inspection",
+        "INSPECTION_REVERSAL_STOCK_CONSUMED"
+      );
+    }
+  }
+
+  return replay;
+}
+
+/**
+ * Executes §5.2 & §5.3 all-or-nothing QC inspection ledger reversal inside an active
+ * transaction where `InventoryBalance` is already locked `FOR UPDATE`.
+ */
+export async function applyReturnQcReversalMovementsInTx(
+  tx: Prisma.TransactionClient,
+  tenantCtx: TenantContext,
+  lockedBalance: InventoryBalance,
+  params: {
+    returnInspectionId: string;
+    disposition: QcDisposition;
+    inspectedQty: number;
+    originalMovements: readonly InventoryMovement[];
+    idempotencyKey: string;
+    sourceEventId?: string;
+    notes?: string | null;
+  }
+): Promise<ReturnQcReversalResult> {
+  const replay = await replayAndVerifyInspectionReversalBaselineInTx(tx, lockedBalance, {
+    disposition: params.disposition,
+    inspectedQty: params.inspectedQty,
+    originalMovementIds: params.originalMovements.map((m) => m.id),
+  });
+
+  // Post DAMAGED reversals before ON_HAND reversals so damagedQty <= onHandQty holds at every step.
+  const orderedOriginals = [...params.originalMovements].sort((a, b) => {
+    if (a.stockBucket === b.stockBucket) {
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    }
+    if (a.stockBucket === "DAMAGED") return -1;
+    if (b.stockBucket === "DAMAGED") return 1;
+    return a.stockBucket.localeCompare(b.stockBucket);
+  });
+
+  const sourceEventId = params.sourceEventId ?? params.idempotencyKey;
+  let balance = lockedBalance;
+  const pairs: ReturnQcReversalPair[] = [];
+
+  for (const orig of orderedOriginals) {
+    const rev = await applyLockedBucketMovementInTx(tx, tenantCtx, balance, {
+      warehouseId: orig.warehouseId,
+      productVariantId: orig.productVariantId,
+      stockBucket: orig.stockBucket,
+      qtyDelta: -orig.qtyDelta,
+      sourceEventType: "RETURN_INSPECTION_REVERSAL",
+      sourceEntityType: "ReturnInspection",
+      sourceEntityId: params.returnInspectionId,
+      sourceEventId,
+      idempotencyKey: `${params.idempotencyKey}:rev:${orig.id}`,
+      notes: params.notes ?? null,
+    });
+    balance = rev.balance;
+    pairs.push({
+      originalMovementId: orig.id,
+      reversalMovement: rev.movement,
+    });
+  }
+
+  return { balance, pairs, replay };
 }
