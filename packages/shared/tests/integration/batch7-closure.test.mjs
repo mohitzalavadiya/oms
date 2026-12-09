@@ -382,11 +382,20 @@ test("Batch 7 Live PostgreSQL Consolidated Closure: Catalog Parity, 18-Entity CF
       assert.strictEqual(tableSet.has(tbl), true, `Missing expected Phase 3.5 Batch 1 table '${tbl}'`);
     }
 
-    const forbiddenDeferredTables = [
+    const expectedPhase36Batch1Tables = [
+      "SettlementImportProfile",
+      "SettlementImportBatch",
       "SettlementBatch",
       "FinancialTransaction",
       "BankPayout",
       "BankReconciliationMatch",
+      "ReconciliationDiscrepancy",
+    ];
+    for (const tbl of expectedPhase36Batch1Tables) {
+      assert.strictEqual(tableSet.has(tbl), true, `Missing expected Phase 3.6 Batch 1 table '${tbl}'`);
+    }
+
+    const forbiddenDeferredTables = [
       "Package",
     ];
     for (const forbiddenTbl of forbiddenDeferredTables) {

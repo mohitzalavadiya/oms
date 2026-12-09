@@ -35,9 +35,14 @@ model User {
   productCostChanges  ProductCostHistory[] @relation("UserProductCostHistory")
   inventoryMovements  InventoryMovement[]  @relation("UserInventoryMovements")
   returnRequests      ReturnRequest[]      @relation("UserReturnRequests")
-  returnInspections   ReturnInspection[]   @relation("UserReturnInspections")
-  qcEvidenceUploads   QCEvidence[]         @relation("UserQcEvidence")
-  refundTransactions  RefundTransaction[]  @relation("UserRefundTransactions")
+  returnInspections         ReturnInspection[]           @relation("UserReturnInspections")
+  qcEvidenceUploads         QCEvidence[]                 @relation("UserQcEvidence")
+  refundTransactions        RefundTransaction[]          @relation("UserRefundTransactions")
+  settlementImportProfiles  SettlementImportProfile[]    @relation("UserSettlementImportProfiles")
+  settlementImportBatches   SettlementImportBatch[]      @relation("UserSettlementImportBatches")
+  bankPayouts               BankPayout[]                 @relation("UserBankPayouts")
+  bankReconciliationMatches BankReconciliationMatch[]    @relation("UserBankReconciliationMatches")
+  resolvedDiscrepancies     ReconciliationDiscrepancy[]  @relation("UserResolvedDiscrepancies")
 
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
@@ -74,8 +79,15 @@ model Workspace {
   warehouse           Warehouse?
   products            Product[]
   orders              Order[]
-  webhookEvents       WebhookEvent[]
-  returnRequests      ReturnRequest[]
+  webhookEvents              WebhookEvent[]
+  returnRequests             ReturnRequest[]
+  settlementImportProfiles   SettlementImportProfile[]
+  settlementImportBatches    SettlementImportBatch[]
+  settlementBatches          SettlementBatch[]
+  financialTransactions      FinancialTransaction[]
+  bankPayouts                BankPayout[]
+  bankReconciliationMatches  BankReconciliationMatch[]
+  reconciliationDiscrepancies ReconciliationDiscrepancy[]
 
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
@@ -283,8 +295,15 @@ model MarketplaceAccount {
   orders                 Order[]
   syncJobs               MarketplaceSyncJob[]
   webhookEvents          WebhookEvent[]
-  returnRequests         ReturnRequest[]
-  refundTransactions     RefundTransaction[]
+  returnRequests             ReturnRequest[]
+  refundTransactions         RefundTransaction[]
+  settlementImportProfiles   SettlementImportProfile[]
+  settlementImportBatches    SettlementImportBatch[]
+  settlementBatches          SettlementBatch[]
+  financialTransactions      FinancialTransaction[]
+  bankPayouts                BankPayout[]
+  bankReconciliationMatches  BankReconciliationMatch[]
+  reconciliationDiscrepancies ReconciliationDiscrepancy[]
 
   createdAt              DateTime      @default(now())
   updatedAt              DateTime      @updatedAt
@@ -590,13 +609,16 @@ model Order {
   items                OrderItem[]
   inventoryShortages   InventoryShortage[]
   shipments            Shipment[]
-  returnRequests       ReturnRequest[]
-  refundTransactions   RefundTransaction[]
+  returnRequests              ReturnRequest[]
+  refundTransactions          RefundTransaction[]
+  financialTransactions       FinancialTransaction[]
+  reconciliationDiscrepancies ReconciliationDiscrepancy[]
 
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
 
   @@unique([workspaceId, id])
+  @@unique([workspaceId, marketplaceAccountId, id])
   @@unique([marketplaceAccountId, externalOrderId])
   @@index([workspaceId, orderedAt])
   @@index([workspaceId, orderStatus, orderedAt])
@@ -630,6 +652,7 @@ model OrderItem {
   shipmentDispatchItems     ShipmentDispatchItem[]
   returnItems               ReturnItem[]
   refundItems               RefundItem[]
+  financialTransactions     FinancialTransaction[]
 
   createdAt                 DateTime               @default(now())
   updatedAt                 DateTime               @updatedAt
@@ -1133,6 +1156,8 @@ model RefundTransaction {
   createdBy                       User?               @relation("UserRefundTransactions", fields: [createdById], references: [id], onDelete: SetNull)
 
   items                           RefundItem[]
+  financialTransactions           FinancialTransaction[]
+  reconciliationDiscrepancies     ReconciliationDiscrepancy[]
 
   createdAt                       DateTime            @default(now())
   updatedAt                       DateTime            @updatedAt
@@ -1169,3 +1194,373 @@ model RefundItem {
   @@index([workspaceId, returnItemId])
 }
 
+
+// =============================================================================
+// Phase 3.6: Settlement & Financial Reconciliation (Batch 1 — 7 Entities)
+// =============================================================================
+
+enum SettlementProfileStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum SettlementImportFileFormat {
+  CSV
+  XLSX
+}
+
+enum SettlementImportStatus {
+  PREVIEWED
+  COMMITTED
+  FAILED
+}
+
+enum SettlementBatchStatus {
+  OPEN
+  PARTIALLY_RECONCILED
+  RECONCILED
+  DISPUTED
+  VOID
+}
+
+enum FinancialTransactionType {
+  ORDER_SALE
+  SHIPPING_CREDIT
+  TAX_CREDIT
+  COMPENSATION
+  ADJUSTMENT_CREDIT
+  COMMISSION
+  CLOSING_FEE
+  SHIPPING_FEE
+  REVERSE_SHIPPING_FEE
+  REFUND_DEDUCTION
+  RTO_DEDUCTION
+  PENALTY
+  ADJUSTMENT_DEBIT
+  TAX_WITHHOLDING_TCS
+  TAX_WITHHOLDING_TDS
+}
+
+enum FinancialTransactionStatus {
+  PENDING
+  POSTED
+  SETTLED
+  DUPLICATE
+  VOID
+}
+
+enum FinancialMatchStatus {
+  UNMATCHED
+  AUTO_MATCHED
+  MANUAL_MATCHED
+  NOT_APPLICABLE
+  DISPUTED
+}
+
+enum BankPayoutVerificationLevel {
+  SELLER_REPORTED
+  EVIDENCE_ATTACHED
+  BANK_VERIFIED
+}
+
+enum BankReconciliationMatchStatus {
+  ACTIVE
+  REVERSED
+}
+
+enum ReconciliationDiscrepancyCategory {
+  UNMATCHED_ORDER
+  MISSING_SETTLEMENT
+  FEE_VARIANCE
+  REFUND_MISMATCH
+  OVERPAYMENT
+  UNDERPAYMENT
+  COD_UNVERIFIED
+  DUPLICATE_CONFLICT
+}
+
+enum ReconciliationDiscrepancyStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  WRITTEN_OFF
+  DISPUTED
+}
+
+model SettlementImportProfile {
+  id                         String                     @id @default(cuid())
+  workspaceId                String
+  workspace                  Workspace                  @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId       String
+  marketplaceAccount         MarketplaceAccount         @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+
+  profileName                String
+  version                    Int                        @default(1)
+  fileFormat                 SettlementImportFileFormat @default(CSV)
+  columnMappingJson          Json
+  transactionTypeMappingJson Json
+  signConventionJson         Json
+  requiredFieldsJson         Json
+  status                     SettlementProfileStatus    @default(ACTIVE)
+  idempotencyKey             String
+
+  createdById                String?
+  createdBy                  User?                      @relation("UserSettlementImportProfiles", fields: [createdById], references: [id], onDelete: SetNull)
+
+  importBatches              SettlementImportBatch[]
+
+  createdAt                  DateTime                   @default(now())
+  updatedAt                  DateTime                   @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, marketplaceAccountId, id])
+  @@unique([workspaceId, marketplaceAccountId, profileName, version])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, marketplaceAccountId, status])
+}
+
+model SettlementImportBatch {
+  id                    String                     @id @default(cuid())
+  workspaceId           String
+  workspace             Workspace                  @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId  String
+  marketplaceAccount    MarketplaceAccount         @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict, map: "SettlementImportBatch_ws_acct_fkey")
+
+  importProfileId       String
+  importProfile         SettlementImportProfile    @relation(fields: [workspaceId, marketplaceAccountId, importProfileId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "SettlementImportBatch_ws_acct_profile_fkey")
+  importProfileVersion  Int
+  mappingSnapshotJson   Json
+
+  fileName              String
+  fileMimeType          String
+  fileSizeBytes         Int
+  fileSha256            String
+  storageBucket         String
+  storagePath           String
+  status                SettlementImportStatus     @default(PREVIEWED)
+  totalRows             Int                        @default(0)
+  importedRows          Int                        @default(0)
+  duplicateRows         Int                        @default(0)
+  quarantinedRows       Int                        @default(0)
+  idempotencyKey        String
+
+  uploadedById          String?
+  uploadedBy            User?                      @relation("UserSettlementImportBatches", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  settlementBatches     SettlementBatch[]
+  financialTransactions FinancialTransaction[]
+
+  createdAt             DateTime                   @default(now())
+  committedAt           DateTime?
+  updatedAt             DateTime                   @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, marketplaceAccountId, id])
+  @@unique([workspaceId, idempotencyKey])
+  @@unique([workspaceId, marketplaceAccountId, fileSha256, importProfileId])
+  @@index([workspaceId, marketplaceAccountId, status, createdAt])
+}
+
+model SettlementBatch {
+  id                    String                      @id @default(cuid())
+  workspaceId           String
+  workspace             Workspace                   @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId  String
+  marketplaceAccount    MarketplaceAccount          @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict, map: "SettlementBatch_ws_acct_fkey")
+
+  importBatchId         String?
+  importBatch           SettlementImportBatch?      @relation(fields: [workspaceId, marketplaceAccountId, importBatchId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "SettlementBatch_ws_acct_import_fkey")
+
+  externalSettlementId  String
+  periodStart           DateTime
+  periodEnd             DateTime
+  settlementDate        DateTime
+  currency              String                      @default("INR")
+  grossCreditsAmount    Decimal                     @default(0) @db.Decimal(12, 2)
+  totalDeductionsAmount Decimal                     @default(0) @db.Decimal(12, 2)
+  expectedPayableAmount Decimal                     @default(0) @db.Decimal(12, 2)
+  status                SettlementBatchStatus       @default(OPEN)
+  idempotencyKey        String
+  reconciledAt          DateTime?
+
+  financialTransactions FinancialTransaction[]
+  bankMatches           BankReconciliationMatch[]
+  discrepancies         ReconciliationDiscrepancy[]
+
+  createdAt             DateTime                    @default(now())
+  updatedAt             DateTime                    @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, marketplaceAccountId, id])
+  @@unique([workspaceId, marketplaceAccountId, externalSettlementId])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, marketplaceAccountId, status, settlementDate])
+}
+
+model FinancialTransaction {
+  id                    String                      @id @default(cuid())
+  workspaceId           String
+  workspace             Workspace                   @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId  String
+  marketplaceAccount    MarketplaceAccount          @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict, map: "FinancialTransaction_ws_acct_fkey")
+
+  settlementBatchId     String?
+  settlementBatch       SettlementBatch?            @relation(fields: [workspaceId, marketplaceAccountId, settlementBatchId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "FinancialTransaction_ws_acct_batch_fkey")
+
+  importBatchId         String?
+  importBatch           SettlementImportBatch?      @relation(fields: [workspaceId, marketplaceAccountId, importBatchId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "FinancialTransaction_ws_acct_import_fkey")
+
+  orderId               String?
+  order                 Order?                      @relation(fields: [workspaceId, marketplaceAccountId, orderId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "FinancialTransaction_ws_acct_order_fkey")
+
+  orderItemId           String?
+  orderItem             OrderItem?                  @relation(fields: [workspaceId, orderId, orderItemId], references: [workspaceId, orderId, id], onDelete: Restrict)
+
+  refundTransactionId   String?
+  refundTransaction     RefundTransaction?          @relation(fields: [workspaceId, refundTransactionId], references: [workspaceId, id], onDelete: Restrict)
+
+  reversedTransactionId String?
+  reversedTransaction   FinancialTransaction?       @relation("FinancialTransactionReversal", fields: [workspaceId, reversedTransactionId], references: [workspaceId, id], onDelete: Restrict)
+  reversalTransaction   FinancialTransaction[]      @relation("FinancialTransactionReversal")
+
+  externalTransactionId String?
+  externalOrderId       String?
+  externalRefundId      String?
+  transactionType       FinancialTransactionType
+  status                FinancialTransactionStatus  @default(POSTED)
+  matchStatus           FinancialMatchStatus        @default(UNMATCHED)
+  amount                Decimal                     @db.Decimal(12, 2)
+  currency              String                      @default("INR")
+  occurredAt            DateTime
+  rawRowJson            Json
+  rowHash               String
+  idempotencyKey        String
+
+  discrepancies         ReconciliationDiscrepancy[]
+
+  createdAt             DateTime                    @default(now())
+  updatedAt             DateTime                    @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, marketplaceAccountId, settlementBatchId, status])
+  @@index([workspaceId, orderId])
+  @@index([workspaceId, refundTransactionId])
+  @@index([workspaceId, matchStatus])
+}
+
+model BankPayout {
+  id                   String                      @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace                   @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId String
+  marketplaceAccount   MarketplaceAccount          @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+
+  utrNumber            String
+  bankAccountLast4     String?
+  amountReceived       Decimal                     @db.Decimal(12, 2)
+  currency             String                      @default("INR")
+  receivedAt           DateTime
+  verificationLevel    BankPayoutVerificationLevel @default(SELLER_REPORTED)
+  evidenceBucket       String?
+  evidencePath         String?
+  notes                String?
+  idempotencyKey       String
+
+  createdById          String?
+  createdBy            User?                       @relation("UserBankPayouts", fields: [createdById], references: [id], onDelete: SetNull)
+
+  settlementMatches    BankReconciliationMatch[]
+
+  createdAt            DateTime                    @default(now())
+  updatedAt            DateTime                    @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, marketplaceAccountId, id])
+  @@unique([workspaceId, utrNumber])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, marketplaceAccountId, receivedAt])
+}
+
+model BankReconciliationMatch {
+  id                   String                        @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace                     @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId String
+  marketplaceAccount   MarketplaceAccount            @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict, map: "BankReconciliationMatch_ws_acct_fkey")
+
+  settlementBatchId    String
+  settlementBatch      SettlementBatch               @relation(fields: [workspaceId, marketplaceAccountId, settlementBatchId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "BankReconciliationMatch_ws_acct_batch_fkey")
+
+  bankPayoutId         String
+  bankPayout           BankPayout                    @relation(fields: [workspaceId, marketplaceAccountId, bankPayoutId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "BankReconciliationMatch_ws_acct_payout_fkey")
+
+  allocationSequence   Int
+  matchedAmount        Decimal                       @db.Decimal(12, 2)
+  status               BankReconciliationMatchStatus @default(ACTIVE)
+  reversedAt           DateTime?
+  reversalReason       String?
+  idempotencyKey       String
+
+  matchedById          String?
+  matchedBy            User?                         @relation("UserBankReconciliationMatches", fields: [matchedById], references: [id], onDelete: SetNull)
+
+  createdAt            DateTime                      @default(now())
+  updatedAt            DateTime                      @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, settlementBatchId, bankPayoutId, allocationSequence])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, bankPayoutId, status])
+  @@index([workspaceId, settlementBatchId, status])
+}
+
+model ReconciliationDiscrepancy {
+  id                     String                            @id @default(cuid())
+  workspaceId            String
+  workspace              Workspace                         @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId   String
+  marketplaceAccount     MarketplaceAccount                @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict, map: "ReconciliationDiscrepancy_ws_acct_fkey")
+
+  settlementBatchId      String?
+  settlementBatch        SettlementBatch?                  @relation(fields: [workspaceId, marketplaceAccountId, settlementBatchId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "ReconciliationDiscrepancy_ws_acct_batch_fkey")
+
+  financialTransactionId String?
+  financialTransaction   FinancialTransaction?             @relation(fields: [workspaceId, financialTransactionId], references: [workspaceId, id], onDelete: Restrict)
+
+  orderId                String?
+  order                  Order?                            @relation(fields: [workspaceId, marketplaceAccountId, orderId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "ReconciliationDiscrepancy_ws_acct_order_fkey")
+
+  refundTransactionId    String?
+  refundTransaction      RefundTransaction?                @relation(fields: [workspaceId, refundTransactionId], references: [workspaceId, id], onDelete: Restrict)
+
+  category               ReconciliationDiscrepancyCategory
+  expectedAmount         Decimal                           @db.Decimal(12, 2)
+  actualAmount           Decimal                           @db.Decimal(12, 2)
+  varianceAmount         Decimal                           @db.Decimal(12, 2)
+  status                 ReconciliationDiscrepancyStatus   @default(OPEN)
+  resolutionType         String?
+  resolutionNotes        String?
+  reopenCount            Int                               @default(0)
+  idempotencyKey         String
+
+  resolvedById           String?
+  resolvedBy             User?                             @relation("UserResolvedDiscrepancies", fields: [resolvedById], references: [id], onDelete: SetNull)
+  resolvedAt             DateTime?
+
+  createdAt              DateTime                          @default(now())
+  updatedAt              DateTime                          @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, marketplaceAccountId, status, category])
+  @@index([workspaceId, settlementBatchId])
+  @@index([workspaceId, orderId])
+}

@@ -23,6 +23,7 @@
     "test:integration": "node ./scripts/run-integration-tests.mjs"
   },
   "dependencies": {
+    "exceljs": "^4.4.0",
     "yup": "^1.6.1"
   },
   "devDependencies": {

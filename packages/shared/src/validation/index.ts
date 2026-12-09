@@ -1811,3 +1811,216 @@ export type UpdateRefundDisputeStatusInput = Yup.InferType<
   typeof updateRefundDisputeStatusInputSchema
 >;
 export type RecordRefundRecoveryInput = Yup.InferType<typeof recordRefundRecoveryInputSchema>;
+
+// =============================================================================
+// Phase 3.6 Batch 2: Settlement Import Profile Schemas
+// =============================================================================
+
+const canonicalTxTypeSchema = Yup.string()
+  .oneOf([
+    "ORDER_SALE",
+    "SHIPPING_CREDIT",
+    "TAX_CREDIT",
+    "COMPENSATION",
+    "ADJUSTMENT_CREDIT",
+    "COMMISSION",
+    "CLOSING_FEE",
+    "SHIPPING_FEE",
+    "REVERSE_SHIPPING_FEE",
+    "REFUND_DEDUCTION",
+    "RTO_DEDUCTION",
+    "PENALTY",
+    "ADJUSTMENT_DEBIT",
+    "TAX_WITHHOLDING_TCS",
+    "TAX_WITHHOLDING_TDS",
+  ])
+  .required();
+
+export const settlementColumnMappingSchema = createStrictDtoSchema({
+  externalSettlementId: Yup.string().trim().min(1).max(120).required(),
+  settlementDate: Yup.string().trim().min(1).max(120).required(),
+  periodStart: Yup.string().trim().min(1).max(120).nullable().optional(),
+  periodEnd: Yup.string().trim().min(1).max(120).nullable().optional(),
+  externalTransactionId: Yup.string().trim().min(1).max(120).nullable().optional(),
+  externalOrderId: Yup.string().trim().min(1).max(120).nullable().optional(),
+  externalRefundId: Yup.string().trim().min(1).max(120).nullable().optional(),
+  transactionType: Yup.string().trim().min(1).max(120).required(),
+  amount: Yup.string().trim().min(1).max(120).nullable().optional(),
+  currency: Yup.string().trim().min(1).max(120).nullable().optional(),
+  occurredAt: Yup.string().trim().min(1).max(120).required(),
+  status: Yup.string().trim().min(1).max(120).nullable().optional(),
+});
+
+export const settlementSignConventionSchema = createStrictDtoSchema({
+  mode: Yup.string()
+    .oneOf(["SIGNED_AMOUNT", "TYPE_DRIVEN_ABSOLUTE", "DEBIT_CREDIT_COLUMNS"])
+    .required(),
+  creditColumn: Yup.string().trim().min(1).max(120).nullable().optional(),
+  debitColumn: Yup.string().trim().min(1).max(120).nullable().optional(),
+});
+
+export const settlementRequiredFieldsSchema = createStrictDtoSchema({
+  requireExternalTransactionId: Yup.boolean().required(),
+  requireExternalOrderIdForOrderTypes: Yup.boolean().required(),
+  dateFormatMode: Yup.string()
+    .oneOf(["AUTO_IST", "DD_MM_YYYY_IST", "ISO_ONLY"])
+    .required(),
+});
+
+export const createSettlementImportProfileInputSchema = createStrictDtoSchema({
+  marketplaceAccountId: nonEmptyIdentifierValidation("marketplaceAccountId"),
+  profileName: Yup.string().trim().min(1).max(100).required("profileName is required"),
+  fileFormat: Yup.string().oneOf(["CSV", "XLSX"]).default("CSV"),
+  columnMapping: settlementColumnMappingSchema.required("columnMapping is required"),
+  transactionTypeMapping: Yup.object()
+    .test(
+      "valid-tx-type-map",
+      "transactionTypeMapping must map non-empty keys to valid FinancialTransactionType values",
+      (obj) => {
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+        const entries = Object.entries(obj);
+        if (entries.length === 0) return false;
+        return entries.every(
+          ([k, v]) =>
+            k.trim().length > 0 &&
+            typeof v === "string" &&
+            canonicalTxTypeSchema.isValidSync(v)
+        );
+      }
+    )
+    .required("transactionTypeMapping is required"),
+  signConvention: settlementSignConventionSchema.required("signConvention is required"),
+  requiredFields: settlementRequiredFieldsSchema.required("requiredFields is required"),
+  archivePrevious: Yup.boolean().optional(),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export const archiveSettlementImportProfileInputSchema = createStrictDtoSchema({
+  profileId: nonEmptyIdentifierValidation("profileId"),
+  idempotencyKey: idempotencyKeyValidation.required("idempotencyKey is required"),
+});
+
+export type CreateSettlementImportProfileInput = Yup.InferType<
+  typeof createSettlementImportProfileInputSchema
+>;
+export type ArchiveSettlementImportProfileInput = Yup.InferType<
+  typeof archiveSettlementImportProfileInputSchema
+>;
+
+// ============================================================================
+// Phase 3.6 Batch 3 — Bank Payouts, Reconciliation & Discrepancy Schemas
+// ============================================================================
+
+const positiveInrDecimalStringSchema = Yup.string()
+  .trim()
+  .required("amount is required")
+  .matches(/^\d{1,10}(\.\d{1,2})?$/, "amount must be a positive INR Decimal(12,2)");
+
+export const recordBankPayoutInputSchema = Yup.object({
+  marketplaceAccountId: Yup.string().trim().required("marketplaceAccountId is required"),
+  utrNumber: Yup.string()
+    .trim()
+    .min(6, "utrNumber must be at least 6 characters")
+    .max(64, "utrNumber must not exceed 64 characters")
+    .required("utrNumber is required"),
+  amountReceived: positiveInrDecimalStringSchema,
+  currency: Yup.string().trim().oneOf(["INR"], "Only INR currency is supported").default("INR"),
+  receivedAt: Yup.date().required("receivedAt is required"),
+  bankAccountLast4: Yup.string()
+    .trim()
+    .matches(/^\d{4}$/, "bankAccountLast4 must be 4 digits")
+    .nullable()
+    .optional(),
+  notes: Yup.string().trim().max(500).nullable().optional(),
+  idempotencyKey: Yup.string().trim().min(1).max(128).required("idempotencyKey is required"),
+}).noUnknown(true);
+
+export type RecordBankPayoutInput = Yup.InferType<typeof recordBankPayoutInputSchema>;
+
+export const attachBankPayoutEvidenceInputSchema = Yup.object({
+  bankPayoutId: Yup.string().trim().required("bankPayoutId is required"),
+  evidenceBucket: Yup.string().trim().min(1).max(128).required("evidenceBucket is required"),
+  evidencePath: Yup.string().trim().min(1).max(512).required("evidencePath is required"),
+  evidenceNotes: Yup.string().trim().max(500).nullable().optional(),
+  idempotencyKey: Yup.string().trim().min(1).max(128).required("idempotencyKey is required"),
+}).noUnknown(true);
+
+export type AttachBankPayoutEvidenceInput = Yup.InferType<typeof attachBankPayoutEvidenceInputSchema>;
+
+export const verifyBankPayoutInputSchema = Yup.object({
+  bankPayoutId: Yup.string().trim().required("bankPayoutId is required"),
+  verificationNotes: Yup.string().trim().max(500).nullable().optional(),
+  idempotencyKey: Yup.string().trim().min(1).max(128).required("idempotencyKey is required"),
+}).noUnknown(true);
+
+export type VerifyBankPayoutInput = Yup.InferType<typeof verifyBankPayoutInputSchema>;
+
+export const allocateBankPayoutInputSchema = Yup.object({
+  bankPayoutId: Yup.string().trim().required("bankPayoutId is required"),
+  allocations: Yup.array()
+    .of(
+      Yup.object({
+        settlementBatchId: Yup.string().trim().required("settlementBatchId is required"),
+        matchedAmount: positiveInrDecimalStringSchema,
+      }).noUnknown(true)
+    )
+    .min(1, "At least one allocation is required")
+    .max(50, "At most 50 allocations per request")
+    .required("allocations is required"),
+  idempotencyKey: Yup.string().trim().min(1).max(128).required("idempotencyKey is required"),
+}).noUnknown(true);
+
+export type AllocateBankPayoutInput = Yup.InferType<typeof allocateBankPayoutInputSchema>;
+
+export const reverseBankReconciliationMatchInputSchema = Yup.object({
+  matchId: Yup.string().trim().required("matchId is required"),
+  reversalReason: Yup.string().trim().min(3).max(500).required("reversalReason is required"),
+  idempotencyKey: Yup.string().trim().min(1).max(128).required("idempotencyKey is required"),
+}).noUnknown(true);
+
+export type ReverseBankReconciliationMatchInput = Yup.InferType<
+  typeof reverseBankReconciliationMatchInputSchema
+>;
+
+export const reconcileSettlementBatchInputSchema = Yup.object({
+  marketplaceAccountId: Yup.string().trim().required("marketplaceAccountId is required"),
+  settlementBatchId: Yup.string().trim().required("settlementBatchId is required"),
+  idempotencyKey: Yup.string().trim().min(1).max(128).required("idempotencyKey is required"),
+}).noUnknown(true);
+
+export type ReconcileSettlementBatchInput = Yup.InferType<
+  typeof reconcileSettlementBatchInputSchema
+>;
+
+export const reverseFinancialTransactionInputSchema = Yup.object({
+  financialTransactionId: Yup.string().trim().required("financialTransactionId is required"),
+  targetSettlementBatchId: Yup.string().trim().nullable().optional(),
+  reason: Yup.string().trim().min(3).max(500).required("reason is required"),
+  idempotencyKey: Yup.string().trim().min(1).max(128).required("idempotencyKey is required"),
+}).noUnknown(true);
+
+export type ReverseFinancialTransactionInput = Yup.InferType<
+  typeof reverseFinancialTransactionInputSchema
+>;
+
+export const updateDiscrepancyStatusInputSchema = Yup.object({
+  discrepancyId: Yup.string().trim().required("discrepancyId is required"),
+  status: Yup.string()
+    .oneOf(["UNDER_REVIEW", "RESOLVED", "WRITTEN_OFF", "DISPUTED"])
+    .required("status is required"),
+  resolutionType: Yup.string().trim().max(64).nullable().optional(),
+  resolutionNotes: Yup.string().trim().min(3).max(1000).required("resolutionNotes is required"),
+  idempotencyKey: Yup.string().trim().min(1).max(128).required("idempotencyKey is required"),
+}).noUnknown(true);
+
+export type UpdateDiscrepancyStatusInput = Yup.InferType<
+  typeof updateDiscrepancyStatusInputSchema
+>;
+
+export const reopenDiscrepancyInputSchema = Yup.object({
+  discrepancyId: Yup.string().trim().required("discrepancyId is required"),
+  reopenReason: Yup.string().trim().min(3).max(500).required("reopenReason is required"),
+  idempotencyKey: Yup.string().trim().min(1).max(128).required("idempotencyKey is required"),
+}).noUnknown(true);
+
+export type ReopenDiscrepancyInput = Yup.InferType<typeof reopenDiscrepancyInputSchema>;

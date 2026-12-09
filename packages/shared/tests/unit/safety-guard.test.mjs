@@ -444,6 +444,9 @@ test("Live Test Safety Preflight Guard (Offline Unit Tests)", async (t) => {
       "phase3-5-batch2-returns.test.mjs",
       "phase3-5-batch3-qc-refunds.test.mjs",
       "phase3-5-batch5-closure.test.mjs",
+      "phase3-6-batch1-db-constraints.test.mjs",
+      "phase3-6-batch2-settlement-import.test.mjs",
+      "phase3-6-batch3-reconciliation.test.mjs",
     ]);
 
     const resolvedFiltered = resolveIntegrationTestFiles(integrationDir, ["batch3-services"]);
