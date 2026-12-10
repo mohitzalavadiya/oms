@@ -1,8 +1,11 @@
 import type { Channel, MarketplaceSyncJob, SyncJobType } from "@prisma/client";
 import {
   acquireTokenRefreshLock,
+  completeSyncJob,
   DomainConflictError,
   failSyncJob,
+  heartbeatSyncJob,
+  PermanentAmazonSyncError,
   prisma,
   releaseTokenRefreshLock,
   type TenantContext,
@@ -38,6 +41,16 @@ export type TokenRefreshExecutorRegistry = Partial<
   Record<Channel, TokenRefreshExecutor>
 >;
 
+export type OrderSyncExecutor = (input: {
+  readonly job: MarketplaceSyncJob;
+  readonly tenantContext: TenantContext;
+  readonly signal: AbortSignal;
+}) => Promise<Record<string, unknown>>;
+
+export type OrderSyncExecutorRegistry = Partial<
+  Record<Channel, OrderSyncExecutor>
+>;
+
 export interface DispatcherDependencies {
   readonly logger: WorkerLogger;
   readonly enabledChannels: readonly Channel[];
@@ -47,6 +60,7 @@ export interface DispatcherDependencies {
   readonly heartbeatIntervalMs: number;
   readonly httpTimeoutMs: number;
   readonly tokenRefreshExecutors?: TokenRefreshExecutorRegistry;
+  readonly orderSyncExecutors?: OrderSyncExecutorRegistry;
   readonly lookupAccountChannel?: (
     marketplaceAccountId: string,
     workspaceId: string
@@ -54,6 +68,8 @@ export interface DispatcherDependencies {
   readonly acquireOAuthLock?: typeof acquireTokenRefreshLock;
   readonly releaseOAuthLock?: typeof releaseTokenRefreshLock;
   readonly failJob?: typeof failSyncJob;
+  readonly heartbeatOrderSync?: typeof heartbeatSyncJob;
+  readonly completeOrderSync?: typeof completeSyncJob;
   readonly assertTokenRefreshExecutable?: typeof assertTokenRefreshJobExecutableInternal;
   readonly heartbeatTokenRefresh?: typeof heartbeatTokenRefreshJobAndLockInternal;
   readonly completeTokenRefresh?: typeof completeTokenRefreshJobAndCredentialInternal;
@@ -108,13 +124,24 @@ export async function dispatchClaimedSyncJob(
   const channel = await lookupChannel(job.marketplaceAccountId, job.workspaceId);
   const executors = deps.tokenRefreshExecutors ?? {};
   const tokenRefreshExecutor = channel ? executors[channel] : undefined;
+  const orderExecutors = deps.orderSyncExecutors ?? {};
+  const orderSyncExecutor = channel ? orderExecutors[channel] : undefined;
 
-  const isSupported =
+  const isSupportedTokenRefresh =
     job.jobType === "TOKEN_REFRESH" &&
     channel !== null &&
     deps.enabledJobTypes.includes(job.jobType) &&
     deps.enabledChannels.includes(channel) &&
     typeof tokenRefreshExecutor === "function";
+
+  const isSupportedOrderSync =
+    job.jobType === "ORDER_SYNC" &&
+    channel !== null &&
+    deps.enabledJobTypes.includes(job.jobType) &&
+    deps.enabledChannels.includes(channel) &&
+    typeof orderSyncExecutor === "function";
+
+  const isSupported = isSupportedTokenRefresh || isSupportedOrderSync;
 
   // Defensive D12 guard: never failSyncJob or consume retries for unsupported/dormant jobs
   if (!isSupported) {
@@ -151,6 +178,137 @@ export async function dispatchClaimedSyncJob(
     deps.heartbeatTokenRefresh ?? heartbeatTokenRefreshJobAndLockInternal;
   const completeFn =
     deps.completeTokenRefresh ?? completeTokenRefreshJobAndCredentialInternal;
+
+  if (isSupportedOrderSync && orderSyncExecutor) {
+    const abortController = new AbortController();
+    let leaseLost = false;
+    let timedOut = false;
+    let shuttingDown = false;
+
+    const onParentAbort = () => {
+      shuttingDown = true;
+      abortController.abort(new Error("Worker shutdown requested"));
+    };
+    if (shutdownSignal) {
+      if (shutdownSignal.aborted) {
+        onParentAbort();
+      } else {
+        shutdownSignal.addEventListener("abort", onParentAbort, { once: true });
+      }
+    }
+
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      abortController.abort(new Error("Order sync HTTP request timed out"));
+    }, deps.httpTimeoutMs);
+    timeoutTimer.unref?.();
+
+    let heartbeatInFlight = false;
+    const heartbeatTimer = setInterval(() => {
+      if (abortController.signal.aborted || heartbeatInFlight) {
+        return;
+      }
+      heartbeatInFlight = true;
+      const heartbeatOrderFn = deps.heartbeatOrderSync ?? heartbeatSyncJob;
+      void heartbeatOrderFn(tenantContext, {
+        syncJobId: job.id,
+        workerId,
+        leaseGeneration: job.leaseGeneration,
+        leaseDurationMs: deps.leaseDurationMs,
+      })
+        .catch((err) => {
+          if (isLeaseOrLockLossError(err)) {
+            leaseLost = true;
+            abortController.abort(new Error("Lease lost during ORDER_SYNC heartbeat"));
+          } else {
+            deps.logger.warn("WORKER_ORDER_SYNC_HEARTBEAT_ERROR", {
+              jobId: job.id,
+              error: err,
+            });
+          }
+        })
+        .finally(() => {
+          heartbeatInFlight = false;
+        });
+    }, deps.heartbeatIntervalMs);
+    heartbeatTimer.unref?.();
+
+    let resultPayload: Record<string, unknown>;
+    try {
+      resultPayload = await orderSyncExecutor({
+        job,
+        tenantContext,
+        signal: abortController.signal,
+      });
+    } catch (err) {
+      clearInterval(heartbeatTimer);
+      clearTimeout(timeoutTimer);
+      shutdownSignal?.removeEventListener("abort", onParentAbort);
+
+      if (leaseLost || shuttingDown) {
+        return { status: "ABORTED_LEASE_OR_LOCK_LOST" };
+      }
+
+      const isReauthRequired =
+        err instanceof DomainConflictError && err.reason === "REAUTH_REQUIRED";
+      const isPermanent =
+        !timedOut && (err instanceof PermanentAmazonSyncError || isReauthRequired);
+      const message = timedOut
+        ? `Order sync exceeded ${deps.httpTimeoutMs}ms timeout`
+        : redactLogString(err instanceof Error ? err.message : String(err)) ||
+          "Order sync execution failed";
+
+      try {
+        await failJobFn(tenantContext, {
+          syncJobId: job.id,
+          workerId,
+          leaseGeneration: job.leaseGeneration,
+          retryable: !isPermanent,
+          errorMessage: message,
+        });
+      } catch {
+        // Ignore if lease was lost
+      }
+      return { status: isPermanent ? "FAILED_PERMANENT" : "FAILED_RETRYABLE" };
+    }
+
+    clearInterval(heartbeatTimer);
+    clearTimeout(timeoutTimer);
+    shutdownSignal?.removeEventListener("abort", onParentAbort);
+
+    if (leaseLost || abortController.signal.aborted) {
+      return { status: "ABORTED_LEASE_OR_LOCK_LOST" };
+    }
+
+    try {
+      const completeOrderFn = deps.completeOrderSync ?? completeSyncJob;
+      await completeOrderFn(tenantContext, {
+        syncJobId: job.id,
+        workerId,
+        leaseGeneration: job.leaseGeneration,
+        resultSummary: resultPayload,
+      });
+      return { status: "COMPLETED" };
+    } catch (err) {
+      if (isLeaseOrLockLossError(err)) {
+        return { status: "ABORTED_LEASE_OR_LOCK_LOST" };
+      }
+      try {
+        await failJobFn(tenantContext, {
+          syncJobId: job.id,
+          workerId,
+          leaseGeneration: job.leaseGeneration,
+          retryable: true,
+          errorMessage:
+            redactLogString(err instanceof Error ? err.message : String(err)) ||
+            "Order sync completion failed",
+        });
+      } catch {
+        // Ignore
+      }
+      return { status: "FAILED_RETRYABLE" };
+    }
+  }
 
   const lockOwner = `worker:${workerId}:job:${job.id}:gen:${job.leaseGeneration}`;
   let tokenRefreshGeneration: number;
@@ -287,11 +445,20 @@ export async function dispatchClaimedSyncJob(
 
   let executionResult: TokenRefreshExecutionResult;
   try {
-    executionResult = await tokenRefreshExecutor({
-      job,
-      tenantContext,
-      signal: abortController.signal,
-    });
+    if (job.jobType === "ORDER_SYNC" && orderSyncExecutor) {
+      const payload = await orderSyncExecutor({
+        job,
+        tenantContext,
+        signal: abortController.signal,
+      });
+      executionResult = { payload };
+    } else {
+      executionResult = await tokenRefreshExecutor!({
+        job,
+        tenantContext,
+        signal: abortController.signal,
+      });
+    }
   } catch (err) {
     clearInterval(heartbeatTimer);
     clearTimeout(timeoutTimer);

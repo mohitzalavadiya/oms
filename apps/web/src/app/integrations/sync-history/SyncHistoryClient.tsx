@@ -168,13 +168,27 @@ export default function SyncHistoryClient({ jobs }: SyncHistoryClientProps) {
       ),
     },
     {
-      header: "Last Error",
+      header: "Diagnostics",
       accessorKey: "lastError",
-      cell: (row) => (
-        <span className="text-xs text-muted-foreground truncate max-w-[220px] block">
-          {row.lastError ?? "—"}
-        </span>
-      ),
+      cell: (row) => {
+        if (row.lastError) {
+          return (
+            <span className="text-xs text-red-700 truncate max-w-[240px] block" title={row.lastError}>
+              {row.lastError}
+            </span>
+          );
+        }
+        if (row.status === "COMPLETED" && row.resultSummary) {
+          const s = row.resultSummary;
+          return (
+            <span className="font-mono text-xs text-slate-700">
+              {s.ordersProcessed ?? 0} orders · {s.pagesFetched ?? 0}p/{s.chunksCompleted ?? 0}c
+              {s.cancelledCount ? ` · ${s.cancelledCount} cancelled` : ""}
+            </span>
+          );
+        }
+        return <span className="text-xs text-muted-foreground">—</span>;
+      },
     },
   ];
 

@@ -1,4 +1,4 @@
-import { prisma } from "@oms/database";
+import { prisma, syncAmazonOrdersForAccount } from "@oms/database";
 import { loadWorkerConfig } from "./config";
 import { createWorkerExecutionContext } from "./context";
 import { startWorkerHealthServer, type WorkerHealthServer } from "./health";
@@ -42,6 +42,13 @@ async function main() {
     workerCtx,
     logger,
     wakeupSubscriber,
+    orderSyncExecutors: {
+      AMAZON: async ({ job, tenantContext, signal }) =>
+        syncAmazonOrdersForAccount(tenantContext, {
+          marketplaceAccountId: job.marketplaceAccountId,
+          signal,
+        }),
+    },
     onDbDisconnect: async () => {
       if (healthServer) {
         await healthServer.close();

@@ -6,14 +6,21 @@ import {
   DEFAULT_MEESHO_COLUMN_MAPPING,
   DEFAULT_MEESHO_IMPORT_OPTIONS,
   getMeeshoManualImportProfile,
+  listSyncJobDiagnostics,
+  listSyncJobs,
   listWorkspaceMarketplaceConnections,
 } from "@oms/database";
-import { serializeMarketplaceConnectionAccount } from "@/lib/integrations/serializers";
+import {
+  serializeMarketplaceConnectionAccount,
+  serializeSyncHistoryJob,
+} from "@/lib/integrations/serializers";
+import { isAmazonOAuthConfigured } from "@/lib/integrations/amazon-handlers";
 import { serializeMeeshoManualProfile } from "@/lib/integrations/meesho-handlers";
 import { AppShell } from "@/components/layout/AppShell";
 import { ShellContextProvider } from "@/components/layout/ShellContextProvider";
 import { ContentContainer } from "@/components/layout/ContentContainer";
 import { Button } from "@/components/ui/button";
+import AmazonIntegrationClient from "./AmazonIntegrationClient";
 import ChannelDetailClient from "./ChannelDetailClient";
 import MeeshoImportClient from "./MeeshoImportClient";
 
@@ -27,9 +34,13 @@ const SLUG_TO_CHANNEL = {
 
 interface ChannelDetailPageProps {
   params: Promise<{ channel: string }>;
+  searchParams?: Promise<{ connected?: string; oauth_error?: string }>;
 }
 
-export default async function ChannelDetailPage({ params }: ChannelDetailPageProps) {
+export default async function ChannelDetailPage({
+  params,
+  searchParams,
+}: ChannelDetailPageProps) {
   const session = await requireWorkspace();
   const shellContext = toWorkspaceShellContext(session);
   const { channel } = await params;
@@ -79,6 +90,50 @@ export default async function ChannelDetailPage({ params }: ChannelDetailPagePro
   const serializedAccounts = data.accounts
     .filter((acct) => acct.channel === targetChannel)
     .map(serializeMarketplaceConnectionAccount);
+
+  if (channelKey === "amazon") {
+    const [jobs, resolvedSearch] = await Promise.all([
+      listSyncJobs(session.tenantContext, { limit: 50 }),
+      searchParams
+        ? searchParams
+        : Promise.resolve({} as { connected?: string; oauth_error?: string }),
+    ]);
+    const amazonAccountMap = new Map(
+      serializedAccounts.map((a) => [a.id, { channel: a.channel, displayName: a.displayName }])
+    );
+    const filteredAmazonJobs = jobs.filter((j) =>
+      amazonAccountMap.has(j.marketplaceAccountId)
+    );
+    const diagnosticsByJobId = await listSyncJobDiagnostics(
+      session.tenantContext,
+      filteredAmazonJobs.map((j) => j.id)
+    );
+    const amazonJobs = filteredAmazonJobs.map((j) =>
+      serializeSyncHistoryJob(
+        j,
+        amazonAccountMap.get(j.marketplaceAccountId),
+        diagnosticsByJobId[j.id] ?? null
+      )
+    );
+
+    const oauthStatus =
+      resolvedSearch.connected === "1"
+        ? { connected: true, errorCode: null }
+        : resolvedSearch.oauth_error
+        ? { connected: false, errorCode: resolvedSearch.oauth_error }
+        : null;
+
+    return (
+      <ShellContextProvider value={shellContext}>
+        <AmazonIntegrationClient
+          amazonConfigured={isAmazonOAuthConfigured()}
+          accounts={serializedAccounts}
+          recentJobs={amazonJobs}
+          oauthStatus={oauthStatus}
+        />
+      </ShellContextProvider>
+    );
+  }
 
   return (
     <ChannelDetailClient

@@ -5,7 +5,10 @@ import { requireWorkspace } from "@/lib/auth/session";
 import {
   connectOrReconnectMarketplaceAccount,
   disconnectMarketplaceAccount,
+  enqueueSyncJob,
+  initiateAmazonOAuth,
   setMarketplaceAccountSyncEnabled,
+  verifyAmazonConnection,
   type DisconnectMarketplaceAccountResult,
   type SetMarketplaceAccountSyncEnabledResult,
 } from "@oms/database";
@@ -22,6 +25,12 @@ import {
   type IntegrationActionResult,
   type IntegrationHandlerDeps,
 } from "@/lib/integrations/handlers";
+import {
+  executeEnqueueAmazonOrderSync,
+  executeInitiateAmazonOAuth,
+  executeVerifyAmazonConnection,
+  type AmazonIntegrationHandlerDeps,
+} from "@/lib/integrations/amazon-handlers";
 
 export type { IntegrationActionResult };
 
@@ -76,8 +85,34 @@ export async function disconnectMarketplaceAction(
 /**
  * Toggles `syncEnabled` on an active `CONNECTED` workspace marketplace account.
  */
+const AMAZON_SERVER_DEPS: AmazonIntegrationHandlerDeps = {
+  requireWorkspace,
+  initiateAmazonOAuth,
+  enqueueSyncJob,
+  verifyAmazonConnection,
+  revalidateIntegrationsPaths,
+};
+
 export async function toggleMarketplaceSyncAction(
   input: SetMarketplaceAccountSyncEnabledInput
 ): Promise<IntegrationActionResult<SetMarketplaceAccountSyncEnabledResult>> {
   return executeToggleMarketplaceSync(input, SERVER_DEPS);
+}
+
+export async function initiateAmazonOAuthAction(input?: {
+  marketplaceAccountId?: string | null;
+}) {
+  return executeInitiateAmazonOAuth(input, AMAZON_SERVER_DEPS);
+}
+
+export async function enqueueAmazonOrderSyncAction(input: {
+  marketplaceAccountId: string;
+}) {
+  return executeEnqueueAmazonOrderSync(input, AMAZON_SERVER_DEPS);
+}
+
+export async function verifyAmazonConnectionAction(input: {
+  marketplaceAccountId: string;
+}) {
+  return executeVerifyAmazonConnection(input, AMAZON_SERVER_DEPS);
 }

@@ -51,6 +51,13 @@ const REPORT_CATEGORIES = [
     description: "SKU-level gross margin after COGS, channel commissions, reverse logistics, and marketing deductions.",
     color: "text-purple-600 bg-purple-50 border-purple-200",
   },
+  {
+    title: "Amazon Operations",
+    href: "/reports/amazon",
+    icon: BarChart3,
+    description: "Amazon India orders, COD/prepaid mix, cancellations, returns, and settlement reconciliation.",
+    color: "text-amber-700 bg-amber-50 border-amber-200",
+  },
 ];
 
 export default function ReportsHubClient() {

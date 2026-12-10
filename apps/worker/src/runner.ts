@@ -6,6 +6,7 @@ import type { WorkerConfig } from "./config";
 import {
   dispatchClaimedSyncJob,
   type DispatcherDependencies,
+  type OrderSyncExecutorRegistry,
   type TokenRefreshExecutorRegistry,
 } from "./dispatcher";
 import type { WorkerLogger } from "./logger";
@@ -18,6 +19,7 @@ export interface WorkerRunnerOptions {
   readonly logger: WorkerLogger;
   readonly wakeupSubscriber: WakeupSubscriber;
   readonly tokenRefreshExecutors?: TokenRefreshExecutorRegistry;
+  readonly orderSyncExecutors?: OrderSyncExecutorRegistry;
   readonly claimJobs?: typeof claimGlobalPendingSyncJobsForWorker;
   readonly dispatcherOverrides?: Partial<DispatcherDependencies>;
   readonly onDbDisconnect?: () => Promise<void>;
@@ -109,6 +111,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
           heartbeatIntervalMs: config.heartbeatIntervalMs,
           httpTimeoutMs: config.httpTimeoutMs,
           tokenRefreshExecutors: options.tokenRefreshExecutors,
+          orderSyncExecutors: options.orderSyncExecutors,
           ...options.dispatcherOverrides,
         },
         shutdownAbortController.signal

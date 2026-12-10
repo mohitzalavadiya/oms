@@ -41,6 +41,13 @@ export interface SerializedMarketplaceConnectionAccount {
   readonly syncJobs: readonly SerializedSyncJobSummary[];
 }
 
+export interface SerializedSyncJobResultSummary {
+  readonly pagesFetched: number | null;
+  readonly chunksCompleted: number | null;
+  readonly ordersProcessed: number | null;
+  readonly cancelledCount: number | null;
+}
+
 export interface SerializedSyncHistoryJob {
   readonly id: string;
   readonly marketplaceAccountId: string;
@@ -55,6 +62,7 @@ export interface SerializedSyncHistoryJob {
   readonly completedAt: string | null;
   readonly lastError: string | null;
   readonly createdAt: string;
+  readonly resultSummary?: SerializedSyncJobResultSummary | null;
 }
 
 export type ChannelCapabilityItem = MarketplaceChannelCapability;

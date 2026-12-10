@@ -59,7 +59,8 @@ export function serializeSyncHistoryJob(
     lastError: string | null;
     createdAt: Date;
   },
-  accountMeta?: { channel: SerializedSyncHistoryJob["channel"]; displayName: string | null }
+  accountMeta?: { channel: SerializedSyncHistoryJob["channel"]; displayName: string | null },
+  resultSummary?: SerializedSyncHistoryJob["resultSummary"]
 ): SerializedSyncHistoryJob {
   return {
     id: job.id,
@@ -75,5 +76,6 @@ export function serializeSyncHistoryJob(
     completedAt: job.completedAt ? job.completedAt.toISOString() : null,
     lastError: job.lastError,
     createdAt: job.createdAt.toISOString(),
+    resultSummary: resultSummary ?? null,
   };
 }

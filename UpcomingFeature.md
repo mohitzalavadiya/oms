@@ -75,3 +75,92 @@ Marketplace settlement imports, commissions, shipping fees, GST deductions, bank
 Phase 3.7 — Amazon, analytics and SaaS maturity
 P3
 Amazon SP-API, advanced analytics, profitability, notifications, subscription/billing management, observability and scaling.
+
+
+
+
+OMS roadmap
+1. Phase 3.7 — Amazon integration completion
+   Currently working toward Batch 4
+   - Complete Batch 4.
+   - Independent audit.
+   - Fix any acceptance-blocking findings.
+   - Product Owner acceptance and freeze.
+   - Complete external Amazon onboarding when available.
+   - Verify real seller order synchronization.
+2. Phase 3.8 — Flipkart integration
+   Proposed — external prerequisites
+   - Verify official API contracts.
+   - Obtain partner and sandbox access.
+   - Implement authentication and seller connection.
+   - Build order synchronization.
+   - Verify live payloads and error handling.
+   - Add integration UI and operational diagnostics.
+3. Phase 3.9 — Meesho integration expansion
+   Proposed — API dependent
+   - Verify official Supplier API availability.
+   - Preserve CSV/XLSX import as a supported fallback.
+   - Implement API authentication if authorized.
+   - Implement incremental order synchronization.
+   - Reconcile imported/API orders without duplication.
+4. Phase 4.0 — Production Readiness & Reliability
+   Proposed
+   - Security and tenant-isolation audit.
+   - Multi-instance worker and queue assessment.
+   - Shared replay protection for finance imports.
+   - Monitoring and alerting.
+   - Backup/recovery validation.
+   - Deployment and rollback readiness.
+   - Full regression and browser E2E.
+5. Phase 4.1 — Seller Experience & Onboarding
+   Proposed
+   - Seller onboarding.
+   - Marketplace setup guidance.
+   - Product and order import experience.
+   - Operational dashboards.
+   - Better exception and recovery workflows.
+   - Pilot feedback and usability improvements.
+6. Phase 4.2 — Scale & Advanced Operations
+   Future proposal
+   - Evidence-based queue scaling.
+   - Advanced operational analytics.
+   - Improved reporting and exports.
+   - Additional marketplace capabilities.
+   - Further automation based on real seller needs.
+
+
+
+
+
+
+
+   Registration process
+1. Create a Solution Provider Portal account
+   
+   Use the appropriate Amazon developer identity.
+2. Register the developer profile
+   
+   Explain what OMS does, its users, data processing, intended operations and security controls.
+3. Request the required API roles
+   
+   Amazon evaluates the requested roles. Restricted roles receive additional scrutiny.
+4. Register a sandbox application
+   
+   Configure the application credentials and permitted API operations.
+5. Test the authorization and API workflows
+   
+   Verify the application using Amazon's supported sandbox.
+6. Register a production application
+   
+   Configure production application details and redirect URLs.
+7. Complete production verification
+   
+   Test against authorized production seller accounts and validate the requested capabilities.
+8. Complete public Appstore requirements
+   
+   Prepare the listing and satisfy the applicable Amazon review and publication requirements.
+This sequence follows Amazon's official onboarding guide. 
+developer-docs.amazon+1
+
+
+Official starting point: Amazon SP-API Onboarding Overview.
