@@ -60,7 +60,7 @@ export async function updateAccountProfileAction(
   input: PartialUpdateAccountProfileInput
 ): Promise<AccountActionResult> {
   try {
-    const session = await requireAuth();
+    const session = await requireAuth({ allowExpiredPassword: true, allowUnverifiedMfa: true });
 
     const updateData = await extractPartialAccountProfileUpdate(input);
 
@@ -120,7 +120,7 @@ export async function changePasswordAction(
   input: ChangePasswordInput
 ): Promise<AccountActionResult> {
   try {
-    const session = await requireAuth();
+    const session = await requireAuth({ allowExpiredPassword: true, allowUnverifiedMfa: true });
 
     const validated = await validateStrictDto(strictChangePasswordSchema, input);
 
@@ -220,6 +220,11 @@ export async function changePasswordAction(
       // Ignored if response cookie mutation is unavailable
     }
 
+    await prisma.user.update({
+      where: { id: session.user.id },
+      data: { passwordChangedAt: new Date() },
+    });
+
     await logAuditEvent({
       actorId: session.user.id,
       workspaceId: session.workspace?.id,
@@ -252,4 +257,71 @@ export async function changePasswordAction(
       error: "Failed to change password. Please ensure it meets security requirements.",
     };
   }
+}
+
+export async function getMfaAssuranceStatusAction() {
+  const supabase = await createClient();
+  const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (error || !data) {
+    return { ok: false as const, error: "Unable to verify MFA assurance level." };
+  }
+  return {
+    ok: true as const,
+    currentLevel: data.currentLevel,
+    nextLevel: data.nextLevel,
+  };
+}
+
+export async function enrollMfaTotpAction(friendlyName = "SelloOMS Authenticator") {
+  const session = await requireAuth({ allowExpiredPassword: true, allowUnverifiedMfa: true });
+  if (!session) {
+    return { ok: false as const, error: "Unauthorized" };
+  }
+  const supabase = await createClient();
+  const { data, error } = await supabase.auth.mfa.enroll({
+    factorType: "totp",
+    friendlyName,
+  });
+  if (error || !data) {
+    return { ok: false as const, error: "Failed to enroll TOTP MFA factor." };
+  }
+  await logAuditEvent({
+    actorId: session.user.id,
+    workspaceId: session.workspace?.id,
+    action: "MFA_ENROLLMENT_INITIATED",
+    resource: "User",
+    resourceId: session.user.id,
+    metadata: { factorId: data.id },
+  });
+  return {
+    ok: true as const,
+    factorId: data.id,
+    qrCode: data.totp.qr_code,
+    secret: data.totp.secret,
+    uri: data.totp.uri,
+  };
+}
+
+export async function verifyMfaTotpAction(factorId: string, code: string) {
+  const session = await requireAuth({ allowExpiredPassword: true, allowUnverifiedMfa: true });
+  if (!session) {
+    return { ok: false as const, error: "Unauthorized" };
+  }
+  const supabase = await createClient();
+  const { error } = await supabase.auth.mfa.challengeAndVerify({
+    factorId,
+    code: code.trim(),
+  });
+  if (error) {
+    return { ok: false as const, error: "Invalid TOTP verification code." };
+  }
+  await logAuditEvent({
+    actorId: session.user.id,
+    workspaceId: session.workspace?.id,
+    action: "MFA_TOTP_VERIFIED",
+    resource: "User",
+    resourceId: session.user.id,
+    metadata: { factorId },
+  });
+  return { ok: true as const };
 }

@@ -93,6 +93,7 @@ export async function provisionBusinessOwner(
             mobileNumber: mobileNumber?.trim(),
             role: "BUSINESS_OWNER",
             status: "ACTIVE",
+            passwordChangedAt: new Date(),
           },
           include: { workspace: true },
         });

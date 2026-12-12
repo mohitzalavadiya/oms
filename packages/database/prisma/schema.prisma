@@ -25,7 +25,8 @@ model User {
   email        String      @unique
   mobileNumber String?
   role         UserRole    @default(BUSINESS_OWNER)
-  status       UserStatus  @default(ACTIVE)
+  status            UserStatus  @default(ACTIVE)
+  passwordChangedAt DateTime?
 
   // 1:1 Relationship with Workspace for Business Owner
   workspace    Workspace?
@@ -1654,4 +1655,57 @@ model AmazonEasyShipDocument {
   @@unique([workspaceId, scheduleId, documentType])
   @@unique([workspaceId, idempotencyKey])
   @@index([workspaceId, state, expiresAt])
+}
+
+enum SecurityIncidentSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum SecurityIncidentStatus {
+  DETECTED
+  CONTAINED
+  INVESTIGATING
+  REMEDIATED
+  CLOSED
+}
+
+model SecurityIncident {
+  id                        String                   @id @default(cuid())
+  incidentCode              String                   @unique
+  severity                  SecurityIncidentSeverity
+  status                    SecurityIncidentStatus   @default(DETECTED)
+  title                     String
+  summary                   String
+  detectedAt                DateTime
+  timezone                  String                   @default("Asia/Kolkata")
+  ownerId                   String
+  involvesAmazonInformation Boolean                  @default(false)
+  amazonNotifyDeadlineAt    DateTime?
+  amazonNotifiedAt          DateTime?
+  amazonNotifyRecipient     String?
+  amazonNotifySender        String?
+  amazonNotifyMethod        String?
+  amazonNotifyEvidenceRef   String?
+  containmentNotes          String?
+  remediationNotes          String?
+  notificationStatus        String                   @default("PENDING")
+  notificationAttempts      Int                      @default(0)
+  lastNotificationAttemptAt DateTime?
+  lastNotificationError     String?
+  operatorNotifiedAt        DateTime?
+  operatorAlertMessageId    String?
+  escalationStatus          String                   @default("PENDING")
+  escalationAttempts        Int                      @default(0)
+  lastEscalationAttemptAt   DateTime?
+  lastEscalationError       String?
+  escalationNotifiedAt      DateTime?
+  escalationAlertMessageId  String?
+  closedAt                  DateTime?
+  createdAt                 DateTime                 @default(now())
+  updatedAt                 DateTime                 @updatedAt
+
+  @@index([status, involvesAmazonInformation, amazonNotifyDeadlineAt])
 }

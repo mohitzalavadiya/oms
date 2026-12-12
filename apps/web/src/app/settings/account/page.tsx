@@ -5,10 +5,16 @@ import { AccountSettingsClient } from "./AccountSettingsClient";
 export const dynamic = "force-dynamic";
 
 export default async function AccountSettingsPage() {
-  const session = await requireAuth();
+  const session = await requireAuth({
+    allowExpiredPassword: true,
+    allowUnverifiedMfa: true,
+  });
 
   if (session.user.role === "PLATFORM_ADMIN") {
-    const adminSession = await requirePlatformAdmin();
+    const adminSession = await requirePlatformAdmin({
+      allowExpiredPassword: true,
+      allowUnverifiedMfa: true,
+    });
     return (
       <AccountSettingsClient
         shellContext={toAdminShellContext(adminSession)}
@@ -22,7 +28,10 @@ export default async function AccountSettingsPage() {
     );
   }
 
-  const workspaceSession = await requireWorkspace();
+  const workspaceSession = await requireWorkspace({
+    allowExpiredPassword: true,
+    allowUnverifiedMfa: true,
+  });
   return (
     <AccountSettingsClient
       shellContext={toWorkspaceShellContext(workspaceSession)}

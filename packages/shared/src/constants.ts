@@ -1,5 +1,6 @@
 export const PASSWORD_REGEX = {
-  MIN_LENGTH: 8,
+  MIN_LENGTH: 12,
+  MAX_AGE_DAYS: 365,
   HAS_UPPERCASE: /[A-Z]/,
   HAS_LOWERCASE: /[a-z]/,
   HAS_NUMBER: /[0-9]/,
@@ -7,12 +8,28 @@ export const PASSWORD_REGEX = {
 };
 
 export const PASSWORD_REQUIREMENTS = [
-  "At least 8 characters long",
+  "At least 12 characters long",
   "At least one uppercase letter (A-Z)",
   "At least one lowercase letter (a-z)",
   "At least one numeric digit (0-9)",
   "At least one special character (!@#$%^&*...)",
+  "Expires after 365 days (annual rotation required)",
 ];
+
+export function isPasswordExpired(
+  passwordChangedAt: Date | string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!passwordChangedAt) {
+    return true;
+  }
+  const changed = passwordChangedAt instanceof Date ? passwordChangedAt : new Date(passwordChangedAt);
+  if (Number.isNaN(changed.getTime())) {
+    return false;
+  }
+  const ageMs = now.getTime() - changed.getTime();
+  return ageMs >= PASSWORD_REGEX.MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+}
 
 export const WORKSPACE_DEFAULTS = {
   CURRENCY: "INR",

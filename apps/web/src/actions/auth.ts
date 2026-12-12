@@ -423,6 +423,10 @@ export async function resetPasswordAction(input: ResetPasswordInput): Promise<Ac
     });
 
     if (omsUser) {
+      await prisma.user.update({
+        where: { id: omsUser.id },
+        data: { passwordChangedAt: new Date() },
+      });
       await logAuditEvent({
         actorId: omsUser.id,
         workspaceId: omsUser.workspace?.id,

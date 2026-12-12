@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
-import { cleanupExpiredRateLimits, safeSecretCompare } from "@oms/database";
+import {
+  cleanupExpiredRateLimits,
+  runScheduledAmazonIncidentEscalationCheck,
+  safeSecretCompare,
+} from "@oms/database";
 
 /**
  * Scheduled Cron Route: Cleanup Expired Authentication Rate Limits
@@ -48,9 +52,14 @@ async function handleCleanup(request: Request) {
 
   try {
     const result = await cleanupExpiredRateLimits();
+    const escalation = await runScheduledAmazonIncidentEscalationCheck().catch(() => ({
+      escalatedCount: 0,
+      incidentIds: [] as string[],
+    }));
     return NextResponse.json({
       success: true,
       prunedCount: result.count,
+      escalatedIncidents: escalation.escalatedCount,
       timestamp: new Date().toISOString(),
     });
   } catch (err: unknown) {

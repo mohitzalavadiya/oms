@@ -373,3 +373,24 @@ export {
   type GetFeedResponse,
   type GetFeedDocumentResponse,
 } from "./amazon-easy-ship-documents.service";
+
+export {
+  AMAZON_SECURITY_EMAIL,
+  AMAZON_NOTIFICATION_WINDOW_MS,
+  AMAZON_ESCALATION_LEAD_MS,
+  MAX_NOTIFICATION_ATTEMPTS,
+  RESEND_API_URL,
+  calculateAmazonNotificationDeadline,
+  isAmazonNotificationEscalationDue,
+  createSecurityIncident,
+  recordAmazonSecurityNotification,
+  dispatchAmazonSecurityNotification,
+  sendResendEmail,
+  checkAndEscalateDueAmazonIncidents,
+  runScheduledAmazonIncidentEscalationCheck,
+  type EmailDeliveryResult,
+  type IncidentEmailDeps,
+  type SecurityIncidentNotificationStatus,
+  type SecurityIncidentSeverityLevel,
+  type SecurityIncidentLifecycleStatus,
+} from "./security-incident.service";

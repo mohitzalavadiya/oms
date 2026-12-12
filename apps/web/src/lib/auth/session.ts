@@ -1,3 +1,4 @@
+import { isPasswordExpired } from "@oms/shared";
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
@@ -103,7 +104,10 @@ export async function getCurrentSession(): Promise<UserSession | null> {
  * Redirects unauthenticated users to `/login`.
  * Rejects suspended accounts.
  */
-export async function requireAuth(): Promise<UserSession> {
+export async function requireAuth(options?: {
+  allowExpiredPassword?: boolean;
+  allowUnverifiedMfa?: boolean;
+}): Promise<UserSession> {
   const session = await getCurrentSession();
 
   if (!session) {
@@ -112,6 +116,18 @@ export async function requireAuth(): Promise<UserSession> {
 
   if (session.user.status === "SUSPENDED") {
     redirect("/login?error=account_suspended");
+  }
+
+  if (!options?.allowExpiredPassword && isPasswordExpired(session.user.passwordChangedAt)) {
+    redirect("/settings/account?passwordExpired=1");
+  }
+
+  if (!options?.allowUnverifiedMfa && process.env.OMS_ENFORCE_MFA !== "false") {
+    const supabase = await createClient();
+    const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (!data || data.currentLevel !== "aal2") {
+      redirect("/settings/account?mfaRequired=1");
+    }
   }
 
   return session;
@@ -123,15 +139,19 @@ export async function requireAuth(): Promise<UserSession> {
  * Rejects suspended users, non-BUSINESS_OWNER roles, incomplete provisioning,
  * and `workspace.ownerId !== user.id` ownership mismatches.
  */
-export async function requireWorkspace(): Promise<
+export async function requireWorkspace(options?: {
+  allowExpiredPassword?: boolean;
+  allowUnverifiedMfa?: boolean;
+}): Promise<
   UserSession & { workspace: Workspace; tenantContext: TenantContext }
 > {
   const cookieStore = await cookies();
 
   try {
-    const resolved = await authenticateSessionTenantContext({
-      cookies: cookieStore.getAll(),
-    });
+    const resolved = await authenticateSessionTenantContext(
+      { cookies: cookieStore.getAll() },
+      options
+    );
     if (resolved.inactivityNeedsRefresh) {
       try {
         const freshStamp = await createSignedInactivityStamp(resolved.supabaseUserId);
@@ -166,6 +186,10 @@ export async function requireWorkspace(): Promise<
           redirect("/admin?error=forbidden");
         case "WORKSPACE_NOT_PROVISIONED":
           redirect("/login?error=incomplete_provisioning");
+        case "PASSWORD_EXPIRED":
+          redirect("/settings/account?passwordExpired=1");
+        case "MFA_REQUIRED":
+          redirect("/settings/account?mfaRequired=1");
         case "WORKSPACE_OWNERSHIP_MISMATCH":
           throw err;
         default:
@@ -181,15 +205,19 @@ export async function requireWorkspace(): Promise<
  * runtime capability-verified `PlatformAdminContext`.
  * Strictly prohibits non-platform admins and prevents Platform Admin workspace ownership.
  */
-export async function requirePlatformAdmin(): Promise<
+export async function requirePlatformAdmin(options?: {
+  allowExpiredPassword?: boolean;
+  allowUnverifiedMfa?: boolean;
+}): Promise<
   UserSession & { workspace: null; platformAdminContext: PlatformAdminContext }
 > {
   const cookieStore = await cookies();
 
   try {
-    const resolved = await authenticateSessionPlatformAdminContext({
-      cookies: cookieStore.getAll(),
-    });
+    const resolved = await authenticateSessionPlatformAdminContext(
+      { cookies: cookieStore.getAll() },
+      options
+    );
     if (resolved.inactivityNeedsRefresh) {
       try {
         const freshStamp = await createSignedInactivityStamp(resolved.supabaseUserId);
@@ -222,6 +250,10 @@ export async function requirePlatformAdmin(): Promise<
           redirect("/login?error=account_suspended");
         case "FORBIDDEN_ROLE":
           redirect("/admin?error=forbidden");
+        case "PASSWORD_EXPIRED":
+          redirect("/settings/account?passwordExpired=1");
+        case "MFA_REQUIRED":
+          redirect("/settings/account?mfaRequired=1");
         case "PLATFORM_ADMIN_WORKSPACE_FORBIDDEN":
           throw err;
         default:

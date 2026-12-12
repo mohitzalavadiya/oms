@@ -23,10 +23,12 @@
     "test:integration": "node ./scripts/run-integration-tests.mjs"
   },
   "dependencies": {
-    "exceljs": "^4.4.0",
+    "fflate": "^0.8.4",
+    "read-excel-file": "^9.3.26",
     "yup": "^1.6.1"
   },
   "devDependencies": {
-    "@oms/config": "*"
+    "@oms/config": "*",
+    "exceljs": "^4.4.0"
   }
 }

@@ -1,12 +1,16 @@
 import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { uploadQcEvidence } from "@oms/database";
-import { requireWorkspace } from "@/lib/auth/session";
+import { authenticateSessionTenantContext } from "@oms/database/server-auth";
 import { mapReturnsActionError } from "@/lib/returns/handlers";
 
 export async function POST(request: Request) {
   try {
-    const session = await requireWorkspace();
+    const cookieStore = await cookies();
+    const session = await authenticateSessionTenantContext({
+      cookies: cookieStore.getAll(),
+    });
     const formData = await request.formData();
 
     const returnInspectionId = String(formData.get("returnInspectionId") ?? "").trim();

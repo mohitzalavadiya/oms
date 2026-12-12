@@ -36,8 +36,12 @@ export async function GET(request: Request) {
       },
     });
   } catch (err) {
+    const status =
+      typeof (err as { statusCode?: unknown })?.statusCode === "number"
+        ? (err as { statusCode: number }).statusCode
+        : 400;
     const message = err instanceof Error ? err.message : "Unable to download Easy Ship document.";
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status });
   }
 }
 
@@ -67,7 +71,11 @@ export async function POST(request: Request) {
     });
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
+    const status =
+      typeof (err as { statusCode?: unknown })?.statusCode === "number"
+        ? (err as { statusCode: number }).statusCode
+        : 400;
     const message = err instanceof Error ? err.message : "Unable to request Easy Ship documents.";
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status });
   }
 }
