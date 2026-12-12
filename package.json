@@ -10,6 +10,7 @@
   ],
   "scripts": {
     "build": "turbo run build",
+    "postinstall": "npm run db:generate",
     "dev": "turbo run dev --filter=@oms/web",
     "lint": "turbo run lint",
     "pretest": "turbo run build --filter=@oms/shared --filter=@oms/database",
@@ -27,7 +28,7 @@
     "typescript": "^6.0.3"
   },
   "engines": {
-    "node": ">=20.0.0",
+    "node": "22.x",
     "npm": ">=10.0.0"
   }
 }
