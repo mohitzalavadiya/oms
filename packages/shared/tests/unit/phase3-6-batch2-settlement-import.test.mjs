@@ -257,6 +257,18 @@ test("parseSettlementReportBytes parses valid XLSX with CSV parity and rejects m
     () => parseSettlementReportBytes(new Uint8Array(bombHeader), "XLSX"),
     (err) => err instanceof CsvParseError && err.code === "XLSX_ARCHIVE_TOO_LARGE"
   );
+
+  // 7. ZIP path traversal (Zip Slip ../) -> XLSX_UNSAFE_ARCHIVE_PATH
+  const traversalHeader = Buffer.alloc(128);
+  traversalHeader.set([0x50, 0x4b, 0x03, 0x04], 0);
+  traversalHeader.set([0x50, 0x4b, 0x01, 0x02], 4);
+  const evilName = Buffer.from("../../evil.xml", "utf8");
+  traversalHeader.writeUInt16LE(evilName.length, 4 + 28);
+  evilName.copy(traversalHeader, 4 + 46);
+  await assert.rejects(
+    () => parseSettlementReportBytes(new Uint8Array(traversalHeader), "XLSX"),
+    (err) => err instanceof CsvParseError && err.code === "XLSX_UNSAFE_ARCHIVE_PATH"
+  );
 });
 
 test("previewSettlementCsvImport normalizes amounts, enforces sign/currency, and detects duplicates vs conflicts", async () => {

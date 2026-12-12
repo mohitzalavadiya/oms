@@ -324,6 +324,8 @@ export function isValidIp(ip: string): boolean {
  * - "reverse-proxy": Single trusted upstream proxy sets x-real-ip.
  * - "forwarded": Evaluates x-forwarded-for from the right based on TRUSTED_PROXY_HOPS.
  */
+let warnedDegradedProxyStrategy = false;
+
 export function extractClientIp(
   headersLike?: Headers | Record<string, string | string[] | undefined> | null,
   options?: ExtractClientIpOptions
@@ -333,6 +335,17 @@ export function extractClientIp(
     (process.env.TRUSTED_PROXY_STRATEGY as TrustedProxyStrategy) ||
     "none"
   ).toLowerCase() as TrustedProxyStrategy;
+
+  if (
+    strategy === "none" &&
+    process.env.NODE_ENV === "production" &&
+    !warnedDegradedProxyStrategy
+  ) {
+    warnedDegradedProxyStrategy = true;
+    console.warn(
+      "[AuthRateLimit] TRUSTED_PROXY_STRATEGY is 'none' in production; client IP extraction is degraded to 'unknown_source'."
+    );
+  }
 
   const trustedHops = options?.trustedHops ?? (
     process.env.TRUSTED_PROXY_HOPS ? parseInt(process.env.TRUSTED_PROXY_HOPS, 10) : 1

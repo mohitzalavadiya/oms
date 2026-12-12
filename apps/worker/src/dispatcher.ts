@@ -142,7 +142,15 @@ export async function dispatchClaimedSyncJob(
     deps.enabledChannels.includes(channel) &&
     typeof orderSyncExecutor === "function";
 
-  const isSupported = isSupportedTokenRefresh || isSupportedOrderSync;
+  const isSupportedShipmentSync =
+    job.jobType === "SHIPMENT_SYNC" &&
+    channel !== null &&
+    deps.enabledJobTypes.includes(job.jobType) &&
+    deps.enabledChannels.includes(channel) &&
+    typeof deps.shipmentSyncExecutor === "function";
+
+  const isSupported =
+    isSupportedTokenRefresh || isSupportedOrderSync || isSupportedShipmentSync;
 
   // Defensive D12 guard: never failSyncJob or consume retries for unsupported/dormant jobs
   if (!isSupported) {

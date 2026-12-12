@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServerClient } from "@supabase/ssr";
+import { isPasswordExpired } from "@oms/shared";
 import type { AccountStatus, Channel, Prisma, User, UserStatus, Workspace } from "@prisma/client";
 import { prisma } from "../client";
 
@@ -53,6 +54,8 @@ export type ContextAuthorizationErrorCode =
   | "CONTEXT_KIND_MISMATCH"
   | "CROSS_TENANT_ACCESS_DENIED"
   | "MISSING_TENANT_SCOPE"
+  | "MFA_REQUIRED"
+  | "PASSWORD_EXPIRED"
   | "SYSTEM_ACCOUNT_NOT_FOUND"
   | "SYSTEM_ACCOUNT_INELIGIBLE"
   | "WORKER_RUNTIME_REQUIRED"
@@ -355,7 +358,8 @@ function verifyServerInactivityCookie(
 }
 
 async function authenticateLiveSupabaseUser(
-  rawCookies: RequestCookieEntry[]
+  rawCookies: RequestCookieEntry[],
+  options?: { allowUnverifiedMfa?: boolean }
 ): Promise<{ authUserId: string; email: string; inactivityNeedsRefresh: boolean }> {
   const supabaseUrl = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "")
     .replace(/^['"]+|['"]+$/g, "")
@@ -415,6 +419,26 @@ async function authenticateLiveSupabaseUser(
     );
   }
 
+  if (!options?.allowUnverifiedMfa && process.env.OMS_ENFORCE_MFA !== "false") {
+    let aalLevel: string | null | undefined = null;
+    try {
+      const { data: aalData, error: aalError } =
+        await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (!aalError) {
+        aalLevel = aalData?.currentLevel;
+      }
+    } catch {
+      aalLevel = null;
+    }
+    if (aalLevel !== "aal2") {
+      throw new ContextAuthorizationError(
+        "MFA_REQUIRED",
+        "Multi-factor authentication (AAL2) is required",
+        403
+      );
+    }
+  }
+
   return {
     authUserId: authUser.id,
     email: authUser.email,
@@ -422,52 +446,85 @@ async function authenticateLiveSupabaseUser(
   };
 }
 
-/**
- * Trusted server-auth boundary exported ONLY on `@oms/database/server-auth` (never on `@oms/database`).
- * Verifies the live Supabase session cookies, enforces inactivity HMAC policy,
- * queries the real `prisma` singleton, validates BUSINESS_OWNER + ownership, and mints `TenantContext`.
- */
-export async function authenticateSessionTenantContext(
-  input: AuthenticatedSessionCookiesInput
-): Promise<ResolvedSessionTenantResult> {
-  const rawCookies = sanitizeCookiesOnlyInput(input);
-  const { authUserId, email, inactivityNeedsRefresh } =
-    await authenticateLiveSupabaseUser(rawCookies);
-
-  const user = await prisma.user.findUnique({
-    where: { authUserId },
-    include: { workspace: true },
-  });
-
-  return validateAuthorizedBusinessOwnerUser(user, {
-    supabaseUserId: authUserId,
-    email,
-    inactivityNeedsRefresh,
-  });
+export interface SessionAuthOptions {
+  allowUnverifiedMfa?: boolean;
+  allowExpiredPassword?: boolean;
 }
 
 /**
  * Trusted server-auth boundary exported ONLY on `@oms/database/server-auth` (never on `@oms/database`).
  * Verifies the live Supabase session cookies, enforces inactivity HMAC policy,
- * queries the real `prisma` singleton, validates active PLATFORM_ADMIN + no workspace, and mints `PlatformAdminContext`.
+ * enforces AAL2 MFA & 365-day password expiry (unless explicitly opted out for /settings/account),
+ * queries the real `prisma` singleton, validates BUSINESS_OWNER + ownership, and mints `TenantContext`.
  */
-export async function authenticateSessionPlatformAdminContext(
-  input: AuthenticatedSessionCookiesInput
-): Promise<ResolvedPlatformAdminResult> {
+export async function authenticateSessionTenantContext(
+  input: AuthenticatedSessionCookiesInput,
+  options?: SessionAuthOptions
+): Promise<ResolvedSessionTenantResult> {
   const rawCookies = sanitizeCookiesOnlyInput(input);
   const { authUserId, email, inactivityNeedsRefresh } =
-    await authenticateLiveSupabaseUser(rawCookies);
+    await authenticateLiveSupabaseUser(rawCookies, {
+      allowUnverifiedMfa: options?.allowUnverifiedMfa,
+    });
 
   const user = await prisma.user.findUnique({
     where: { authUserId },
     include: { workspace: true },
   });
 
-  return validateAuthorizedPlatformAdminUser(user, {
+  const resolved = validateAuthorizedBusinessOwnerUser(user, {
     supabaseUserId: authUserId,
     email,
     inactivityNeedsRefresh,
   });
+
+  if (!options?.allowExpiredPassword && isPasswordExpired(resolved.user.passwordChangedAt)) {
+    throw new ContextAuthorizationError(
+      "PASSWORD_EXPIRED",
+      "Password has expired and must be rotated",
+      403
+    );
+  }
+
+  return resolved;
+}
+
+/**
+ * Trusted server-auth boundary exported ONLY on `@oms/database/server-auth` (never on `@oms/database`).
+ * Verifies the live Supabase session cookies, enforces inactivity HMAC policy,
+ * enforces AAL2 MFA & 365-day password expiry (unless explicitly opted out for /settings/account),
+ * queries the real `prisma` singleton, validates active PLATFORM_ADMIN + no workspace, and mints `PlatformAdminContext`.
+ */
+export async function authenticateSessionPlatformAdminContext(
+  input: AuthenticatedSessionCookiesInput,
+  options?: SessionAuthOptions
+): Promise<ResolvedPlatformAdminResult> {
+  const rawCookies = sanitizeCookiesOnlyInput(input);
+  const { authUserId, email, inactivityNeedsRefresh } =
+    await authenticateLiveSupabaseUser(rawCookies, {
+      allowUnverifiedMfa: options?.allowUnverifiedMfa,
+    });
+
+  const user = await prisma.user.findUnique({
+    where: { authUserId },
+    include: { workspace: true },
+  });
+
+  const resolved = validateAuthorizedPlatformAdminUser(user, {
+    supabaseUserId: authUserId,
+    email,
+    inactivityNeedsRefresh,
+  });
+
+  if (!options?.allowExpiredPassword && isPasswordExpired(resolved.user.passwordChangedAt)) {
+    throw new ContextAuthorizationError(
+      "PASSWORD_EXPIRED",
+      "Password has expired and must be rotated",
+      403
+    );
+  }
+
+  return resolved;
 }
 
 export function isTenantContext(value: unknown): value is TenantContext {

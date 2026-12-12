@@ -18,6 +18,8 @@ export function createActiveBusinessOwner(overrides = {}) {
     mobileNumber: "9876543210",
     role: overrides.role ?? "BUSINESS_OWNER",
     status: overrides.status ?? "ACTIVE",
+    passwordChangedAt:
+      overrides.passwordChangedAt === undefined ? new Date() : overrides.passwordChangedAt,
     createdAt: new Date("2026-12-01T00:00:00Z"),
     updatedAt: new Date("2026-12-01T00:00:00Z"),
     workspace:
@@ -45,6 +47,8 @@ export function createActivePlatformAdmin(overrides = {}) {
     mobileNumber: null,
     role: overrides.role ?? "PLATFORM_ADMIN",
     status: overrides.status ?? "ACTIVE",
+    passwordChangedAt:
+      overrides.passwordChangedAt === undefined ? new Date() : overrides.passwordChangedAt,
     createdAt: new Date("2026-12-01T00:00:00Z"),
     updatedAt: new Date("2026-12-01T00:00:00Z"),
     workspace: overrides.workspace ?? null,
@@ -68,8 +72,21 @@ export function createSupabaseSessionCookies(
   email,
   options = {}
 ) {
+  const jwtHeader = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" }), "utf8").toString(
+    "base64url"
+  );
+  const jwtPayload = Buffer.from(
+    JSON.stringify({
+      sub: authUserId,
+      email,
+      aal: options.aal ?? "aal2",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    }),
+    "utf8"
+  ).toString("base64url");
+  const jwtSig = Buffer.from("signature", "utf8").toString("base64url");
   const sessionPayload = {
-    access_token: "header.payload.signature",
+    access_token: `${jwtHeader}.${jwtPayload}.${jwtSig}`,
     refresh_token: "refresh-token",
     token_type: "bearer",
     expires_in: 3600,
@@ -151,7 +168,13 @@ export async function withMockedAuthRuntime(t, config, fn) {
     let fetchCalls = 0;
     let dbLookupCalls = 0;
 
-    t.mock.method(globalThis, "fetch", async () => {
+    t.mock.method(globalThis, "fetch", async (url) => {
+      if (String(url).includes("/factors")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
       fetchCalls += 1;
       return new Response(JSON.stringify(authResponse), {
         status: authStatus,

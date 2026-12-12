@@ -164,3 +164,26 @@ developer-docs.amazon+1
 
 
 Official starting point: Amazon SP-API Onboarding Overview.
+
+
+
+
+
+1. Phase A — Technical and infrastructure audit
+   
+   Inspect the actual SelloOMS repository, production configuration, Supabase, Vercel, developer accounts and endpoint environment. Identify which controls exist and which are missing.
+2. Phase B — Network security remediation
+   
+   Implement or enable firewall, IDS/IPS, anti-malware and network segmentation controls. Obtain provider evidence.
+3. Phase C — Organizational security policies
+   
+   Create the incident response, 24-hour notification, password and MFA policies. Assign responsibilities accurately.
+4. Phase D — Authentication and application hardening
+   
+   Implement missing authentication protections and validate existing credential management, tenant isolation and access controls.
+5. Phase E — Security testing and evidence
+   
+   Run acceptance tests, conduct a tabletop exercise, record results and prepare the evidence package.
+6. Phase F — Amazon resubmission
+   
+   Review all Developer Profile answers, update the profile and submit a new case only after the security readiness gate passes.

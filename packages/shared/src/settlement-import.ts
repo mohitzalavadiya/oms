@@ -1,4 +1,5 @@
-import ExcelJS from "exceljs";
+import { unzipSync } from "fflate";
+import readXlsxFile, { type CellValue, type Row } from "read-excel-file/universal-single-thread";
 import {
   NEGATIVE_FINANCIAL_TRANSACTION_TYPES,
   POSITIVE_FINANCIAL_TRANSACTION_TYPES,
@@ -339,6 +340,17 @@ function inspectZipArchiveSafety(bytes: Uint8Array): void {
       const fileName = decoder
         .decode(bytes.subarray(idx + 46, nameEnd))
         .toLowerCase();
+      if (
+        fileName.includes("..") ||
+        fileName.startsWith("/") ||
+        fileName.startsWith("\\") ||
+        /^[a-z]:/i.test(fileName)
+      ) {
+        throw new CsvParseError(
+          "XLSX archive contains an unsafe entry path.",
+          "XLSX_UNSAFE_ARCHIVE_PATH"
+        );
+      }
       if (fileName.endsWith("vbaproject.bin")) {
         throw new CsvParseError(
           "Macro-enabled workbooks are not permitted.",
@@ -348,46 +360,39 @@ function inspectZipArchiveSafety(bytes: Uint8Array): void {
     }
     offset = idx + 46 + nameLen + extraLen + commentLen;
   }
-}
 
-function isFormulaCell(cell: ExcelJS.Cell): boolean {
-  if (cell.type === ExcelJS.ValueType.Formula) return true;
-  const val = cell.value;
-  if (val && typeof val === "object") {
-    const obj = val as { formula?: unknown; sharedFormula?: unknown };
-    if (typeof obj.formula === "string" || typeof obj.sharedFormula === "string") {
-      return true;
+  // After central-directory bounds are verified, scan worksheet XMLs for formula tags (<f> / <f ...>)
+  let entries: Record<string, Uint8Array>;
+  try {
+    entries = unzipSync(bytes);
+  } catch {
+    throw new CsvParseError(
+      "Unable to parse XLSX settlement workbook; file may be malformed or encrypted.",
+      "MALFORMED_XLSX"
+    );
+  }
+
+  for (const [entryName, entryBytes] of Object.entries(entries)) {
+    const lowerName = entryName.toLowerCase();
+    if (lowerName.startsWith("xl/worksheets/") && lowerName.endsWith(".xml")) {
+      const xml = decoder.decode(entryBytes);
+      if (/<(?:\w+:)?f(?:\s|>)/.test(xml)) {
+        throw new CsvParseError(
+          "Formula cells are not permitted in settlement workbooks.",
+          "FORMULA_CELL_NOT_ALLOWED"
+        );
+      }
     }
   }
-  return false;
 }
 
-function normalizeXlsxCellValue(cell: ExcelJS.Cell): string {
-  const val = cell.value;
+function normalizeXlsxCellValue(val: CellValue | null | undefined): string {
   if (val === null || val === undefined) return "";
   if (val instanceof Date) {
     return val.toISOString();
   }
   if (typeof val === "string") return val.trim();
   if (typeof val === "number" || typeof val === "boolean") return String(val);
-  if (typeof val === "object") {
-    const obj = val as {
-      richText?: Array<{ text?: string }>;
-      text?: unknown;
-      hyperlink?: unknown;
-      error?: unknown;
-    };
-    if (Array.isArray(obj.richText)) {
-      return obj.richText.map((part) => part.text ?? "").join("").trim();
-    }
-    if (typeof obj.text === "string") return obj.text.trim();
-    if (obj.error !== undefined) {
-      throw new CsvParseError(
-        "Spreadsheet error values are not permitted in settlement cells.",
-        "XLSX_CELL_ERROR"
-      );
-    }
-  }
   return String(val).trim();
 }
 
@@ -400,13 +405,9 @@ async function parseSettlementXlsxBytes(bytes: Uint8Array): Promise<ParsedCsvDoc
   }
   inspectZipArchiveSafety(bytes);
 
-  const workbook = new ExcelJS.Workbook();
+  let sheets: Array<{ sheet: string; data: Row[] }>;
   try {
-    const arrayBuffer = bytes.buffer.slice(
-      bytes.byteOffset,
-      bytes.byteOffset + bytes.byteLength
-    );
-    await workbook.xlsx.load(arrayBuffer as ExcelJS.Buffer);
+    sheets = await readXlsxFile(bytes as unknown as Parameters<typeof readXlsxFile>[0]);
   } catch (err) {
     if (err instanceof CsvParseError) throw err;
     throw new CsvParseError(
@@ -415,41 +416,35 @@ async function parseSettlementXlsxBytes(bytes: Uint8Array): Promise<ParsedCsvDoc
     );
   }
 
-  if (workbook.worksheets.length === 0) {
+  if (sheets.length === 0) {
     throw new CsvParseError("XLSX workbook contains no worksheets.", "EMPTY_WORKBOOK");
   }
-  if (workbook.worksheets.length > 1) {
+  if (sheets.length > 1) {
     throw new CsvParseError(
       "XLSX workbook contains multiple worksheets; submit a single-sheet XLSX file.",
       "AMBIGUOUS_WORKSHEET_COUNT"
     );
   }
 
-  const sheet = workbook.worksheets[0]!;
-  if (sheet.rowCount > SETTLEMENT_IMPORT_LIMITS.MAX_ROWS + 1) {
+  const sheetData = sheets[0]!.data;
+  if (sheetData.length === 0) {
+    throw new CsvParseError("XLSX workbook has no header columns.", "EMPTY_HEADER");
+  }
+  if (sheetData.length > SETTLEMENT_IMPORT_LIMITS.MAX_ROWS + 1) {
     throw new CsvParseError(
       `Uploaded settlement file exceeds the ${SETTLEMENT_IMPORT_LIMITS.MAX_ROWS} row limit.`,
       "TOO_MANY_ROWS"
     );
   }
 
-  const headerRow = sheet.getRow(1);
+  const headerRow = sheetData[0] ?? [];
   const headers: string[] = [];
   const seenHeaders = new Set<string>();
-  const colCount = Math.max(headerRow.cellCount, sheet.columnCount);
 
-  for (let c = 1; c <= colCount; c++) {
-    const cell = headerRow.getCell(c);
-    if (isFormulaCell(cell)) {
-      throw new CsvParseError(
-        "Formula cells are not permitted in settlement workbook headers.",
-        "FORMULA_CELL_NOT_ALLOWED"
-      );
-    }
-    const header = normalizeXlsxCellValue(cell);
+  for (let c = 0; c < headerRow.length; c++) {
+    const header = normalizeXlsxCellValue(headerRow[c]);
     if (!header) {
-      // Stop at trailing empty header columns
-      if (c > headers.length && headers.length > 0) continue;
+      if (c >= headers.length && headers.length > 0) continue;
       throw new CsvParseError("XLSX header row contains an empty column name.", "EMPTY_HEADER");
     }
     const norm = header.toLowerCase();
@@ -465,26 +460,19 @@ async function parseSettlementXlsxBytes(bytes: Uint8Array): Promise<ParsedCsvDoc
   }
 
   const rows: ParsedCsvDocument["rows"] = [];
-  for (let r = 2; r <= sheet.rowCount; r++) {
-    const row = sheet.getRow(r);
+  for (let r = 1; r < sheetData.length; r++) {
+    const row = sheetData[r] ?? [];
     const values: Record<string, string> = {};
     let hasAnyValue = false;
 
-    for (let c = 1; c <= headers.length; c++) {
-      const cell = row.getCell(c);
-      if (isFormulaCell(cell)) {
-        throw new CsvParseError(
-          `Formula cell detected at row ${r}, column ${c}; formula cells are prohibited.`,
-          "FORMULA_CELL_NOT_ALLOWED"
-        );
-      }
-      const strVal = normalizeXlsxCellValue(cell);
+    for (let c = 0; c < headers.length; c++) {
+      const strVal = normalizeXlsxCellValue(row[c]);
       if (strVal.length > 0) hasAnyValue = true;
-      values[headers[c - 1]!] = strVal;
+      values[headers[c]!] = strVal;
     }
 
     if (!hasAnyValue) continue;
-    rows.push({ rowNumber: r, values });
+    rows.push({ rowNumber: r + 1, values });
     if (rows.length > SETTLEMENT_IMPORT_LIMITS.MAX_ROWS) {
       throw new CsvParseError(
         `Uploaded settlement file exceeds the ${SETTLEMENT_IMPORT_LIMITS.MAX_ROWS} row limit.`,
