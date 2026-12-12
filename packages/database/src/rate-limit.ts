@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { prisma as defaultPrisma } from "./client";
 
 /**
@@ -57,6 +58,20 @@ export const RATE_LIMIT_CONFIG = {
     MAX_ATTEMPTS: 10,
     WINDOW_MS: 15 * 60 * 1000, // 15 minutes
     BASE_COOLDOWN_MS: 30 * 60 * 1000, // 30 minutes
+    MAX_COOLDOWN_MS: 24 * 60 * 60 * 1000,
+  },
+  // Control 5: Registration Throttling (Per IP)
+  REGISTER_IP: {
+    MAX_ATTEMPTS: 10,
+    WINDOW_MS: 15 * 60 * 1000, // 15 minutes
+    BASE_COOLDOWN_MS: 30 * 60 * 1000, // 30 minutes
+    MAX_COOLDOWN_MS: 24 * 60 * 60 * 1000,
+  },
+  // Control 6: Authenticated Password Change Verification Throttling (Per Account + IP)
+  PASSWORD_CHANGE_ACCOUNT_IP: {
+    MAX_ATTEMPTS: 5,
+    WINDOW_MS: 15 * 60 * 1000, // 15 minutes
+    BASE_COOLDOWN_MS: 15 * 60 * 1000, // 15 minutes
     MAX_COOLDOWN_MS: 24 * 60 * 60 * 1000,
   },
   CLEANUP: {
@@ -175,7 +190,14 @@ RETURNING
   "cooldownCount";
 `.trim();
 
-export type BucketType = "ACCOUNT_IP" | "IP" | "RECOVERY_SOURCE_ACCOUNT" | "RECOVERY_IP" | "RECOVERY_EMAIL";
+export type BucketType =
+  | "ACCOUNT_IP"
+  | "IP"
+  | "RECOVERY_SOURCE_ACCOUNT"
+  | "RECOVERY_IP"
+  | "RECOVERY_EMAIL"
+  | "REGISTER_IP"
+  | "PASSWORD_CHANGE_ACCOUNT_IP";
 
 export type TrustedProxyStrategy = "none" | "cloudflare" | "reverse-proxy" | "forwarded";
 
@@ -193,6 +215,8 @@ export interface RateLimitCheckResult {
     | "IP_COOLDOWN"
     | "RECOVERY_SOURCE_ACCOUNT_COOLDOWN"
     | "RECOVERY_IP_COOLDOWN"
+    | "REGISTER_IP_COOLDOWN"
+    | "PASSWORD_CHANGE_COOLDOWN"
     | "UNTRUSTED_SOURCE";
   remainingAttempts?: number;
   degradedMode?: boolean;
@@ -287,14 +311,9 @@ export function computeBucketKey(type: BucketType, identifier: string, secret?: 
 // Trusted Client IP Extraction Strategy
 // ------------------------------------------------------------------------------
 
-const IPV4_REGEX = /^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
-const IPV6_REGEX = /^(?:[0-9a-fA-F]{1,4}:){1,7}:?(?:[0-9a-fA-F]{1,4})?$/;
-
 export function isValidIp(ip: string): boolean {
   if (!ip || typeof ip !== "string") return false;
-  const trimmed = ip.trim();
-  if (trimmed === "::1" || trimmed === "localhost") return true;
-  return IPV4_REGEX.test(trimmed) || (trimmed.includes(":") && IPV6_REGEX.test(trimmed));
+  return isIP(ip.trim()) !== 0;
 }
 
 /**
@@ -394,12 +413,81 @@ export function calculateCooldownMs(
 // Core Rate Limiting Operations (PostgreSQL + Prisma)
 // ------------------------------------------------------------------------------
 
+export interface AuthRateLimitRecord {
+  id?: string;
+  bucketKey: string;
+  bucketType: string;
+  attempts: number;
+  windowStartTime: Date;
+  blockedUntil: Date | null;
+  cooldownCount: number;
+  lastAttemptAt?: Date;
+}
+
+export interface RateLimitBucketConfig {
+  MAX_ATTEMPTS: number;
+  WINDOW_MS: number;
+  BASE_COOLDOWN_MS: number;
+  MAX_COOLDOWN_MS: number;
+}
+
+export interface RateLimitPrismaClient {
+  authRateLimit: {
+    findUnique: (args: { where: { bucketKey: string } }) => Promise<AuthRateLimitRecord | null>;
+    create: (args: {
+      data: {
+        bucketKey: string;
+        bucketType: BucketType;
+        attempts: number;
+        windowStartTime: Date;
+        blockedUntil: Date | null;
+        cooldownCount: number;
+        lastAttemptAt: Date;
+      };
+    }) => Promise<AuthRateLimitRecord>;
+    update: (args: {
+      where: { bucketKey: string };
+      data: {
+        attempts: number;
+        windowStartTime?: Date;
+        blockedUntil: Date | null;
+        cooldownCount: number;
+        lastAttemptAt: Date;
+      };
+    }) => Promise<AuthRateLimitRecord>;
+    deleteMany: (args: {
+      where:
+        | { bucketKey: string }
+        | {
+            AND: [
+              { windowStartTime: { lt: Date } },
+              { OR: [{ blockedUntil: null }, { blockedUntil: { lt: Date } }] },
+            ];
+          };
+    }) => Promise<{ count: number }>;
+  };
+  $queryRawUnsafe?: (query: string, ...values: unknown[]) => Promise<unknown>;
+}
+
 export interface RateLimitOptions {
   email?: string;
   clientIp: string;
-  type: "LOGIN" | "RECOVERY";
-  prismaClient?: any;
+  type: "LOGIN" | "RECOVERY" | "REGISTER" | "PASSWORD_CHANGE";
+  prismaClient?: RateLimitPrismaClient;
   secret?: string;
+}
+
+function resolveDbClient(prismaClient?: RateLimitPrismaClient): RateLimitPrismaClient {
+  return prismaClient ?? (defaultPrisma as unknown as RateLimitPrismaClient);
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const candidate = err as { code?: unknown; message?: unknown };
+  return (
+    candidate.code === "P2002" ||
+    (typeof candidate.message === "string" && candidate.message.includes("Unique constraint"))
+  );
 }
 
 /**
@@ -407,7 +495,7 @@ export interface RateLimitOptions {
  * In unknown-source degraded mode, does not evaluate against shared buckets.
  */
 export async function checkRateLimit(options: RateLimitOptions): Promise<RateLimitCheckResult> {
-  const db = options.prismaClient || defaultPrisma;
+  const db = resolveDbClient(options.prismaClient);
   const now = new Date();
   const secret = options.secret;
 
@@ -469,7 +557,12 @@ export async function checkRateLimit(options: RateLimitOptions): Promise<RateLim
         };
       }
 
-      const currentAttempts = accountIpRecord ? accountIpRecord.attempts : 0;
+      const isWindowExpired =
+        Boolean(accountIpRecord) &&
+        now.getTime() - accountIpRecord!.windowStartTime.getTime() >=
+          RATE_LIMIT_CONFIG.ACCOUNT_IP.WINDOW_MS;
+      const currentAttempts =
+        accountIpRecord && !isWindowExpired ? accountIpRecord.attempts : 0;
       const remainingAttempts = Math.max(
         0,
         RATE_LIMIT_CONFIG.ACCOUNT_IP.MAX_ATTEMPTS - currentAttempts
@@ -479,7 +572,7 @@ export async function checkRateLimit(options: RateLimitOptions): Promise<RateLim
         allowed: true,
         remainingAttempts,
       };
-    } else {
+    } else if (options.type === "RECOVERY") {
       // RECOVERY flow (Source-Bound Anti-DoS)
       const email = normalizeEmail(options.email);
       const accountHash = email ? computeKeyedHash(`account:${email}`, secret) : "anonymous";
@@ -529,6 +622,82 @@ export async function checkRateLimit(options: RateLimitOptions): Promise<RateLim
       }
 
       return { allowed: true };
+    } else if (options.type === "REGISTER") {
+      const registerIpKey = computeBucketKey("REGISTER_IP", ipHash, secret);
+      const registerIpRecord = await db.authRateLimit.findUnique({
+        where: { bucketKey: registerIpKey },
+      });
+
+      if (registerIpRecord && registerIpRecord.blockedUntil && registerIpRecord.blockedUntil > now) {
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((registerIpRecord.blockedUntil.getTime() - now.getTime()) / 1000)
+        );
+        return {
+          allowed: false,
+          retryAfterSeconds,
+          blockedUntil: registerIpRecord.blockedUntil,
+          reason: "REGISTER_IP_COOLDOWN",
+          remainingAttempts: 0,
+        };
+      }
+
+      const isWindowExpired =
+        Boolean(registerIpRecord) &&
+        now.getTime() - registerIpRecord!.windowStartTime.getTime() >=
+          RATE_LIMIT_CONFIG.REGISTER_IP.WINDOW_MS;
+      const currentAttempts =
+        registerIpRecord && !isWindowExpired ? registerIpRecord.attempts : 0;
+      const remainingAttempts = Math.max(
+        0,
+        RATE_LIMIT_CONFIG.REGISTER_IP.MAX_ATTEMPTS - currentAttempts
+      );
+
+      return {
+        allowed: true,
+        remainingAttempts,
+      };
+    } else {
+      // PASSWORD_CHANGE flow (Per Account + IP)
+      const email = normalizeEmail(options.email);
+      const accountHash = email ? computeKeyedHash(`account:${email}`, secret) : "anonymous";
+      const passwordChangeKey = computeBucketKey(
+        "PASSWORD_CHANGE_ACCOUNT_IP",
+        `${accountHash}:${ipHash}`,
+        secret
+      );
+      const record = await db.authRateLimit.findUnique({
+        where: { bucketKey: passwordChangeKey },
+      });
+
+      if (record && record.blockedUntil && record.blockedUntil > now) {
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((record.blockedUntil.getTime() - now.getTime()) / 1000)
+        );
+        return {
+          allowed: false,
+          retryAfterSeconds,
+          blockedUntil: record.blockedUntil,
+          reason: "PASSWORD_CHANGE_COOLDOWN",
+          remainingAttempts: 0,
+        };
+      }
+
+      const isWindowExpired =
+        Boolean(record) &&
+        now.getTime() - record!.windowStartTime.getTime() >=
+          RATE_LIMIT_CONFIG.PASSWORD_CHANGE_ACCOUNT_IP.WINDOW_MS;
+      const currentAttempts = record && !isWindowExpired ? record.attempts : 0;
+      const remainingAttempts = Math.max(
+        0,
+        RATE_LIMIT_CONFIG.PASSWORD_CHANGE_ACCOUNT_IP.MAX_ATTEMPTS - currentAttempts
+      );
+
+      return {
+        allowed: true,
+        remainingAttempts,
+      };
     }
   } catch (err) {
     console.error("[RateLimit Check Error - Fallback to Provider]", err);
@@ -543,7 +712,7 @@ export async function checkRateLimit(options: RateLimitOptions): Promise<RateLim
 export async function recordFailedAttempt(
   options: RateLimitOptions
 ): Promise<RateLimitRecordResult> {
-  const db = options.prismaClient || defaultPrisma;
+  const db = resolveDbClient(options.prismaClient);
   const now = new Date();
   const secret = options.secret;
 
@@ -590,7 +759,7 @@ export async function recordFailedAttempt(
 
       triggerOpportunisticCleanup(db);
       return accountIpResult;
-    } else {
+    } else if (options.type === "RECOVERY") {
       // RECOVERY failure / attempt (Source-Bound Anti-DoS)
       const email = normalizeEmail(options.email);
       const accountHash = email ? computeKeyedHash(`account:${email}`, secret) : "anonymous";
@@ -619,6 +788,36 @@ export async function recordFailedAttempt(
 
       triggerOpportunisticCleanup(db);
       return accountResult;
+    } else if (options.type === "REGISTER") {
+      const registerIpKey = computeBucketKey("REGISTER_IP", ipHash, secret);
+      const registerResult = await recordBucketAttempt({
+        db,
+        bucketKey: registerIpKey,
+        bucketType: "REGISTER_IP",
+        config: RATE_LIMIT_CONFIG.REGISTER_IP,
+        now,
+      });
+
+      triggerOpportunisticCleanup(db);
+      return registerResult;
+    } else {
+      const email = normalizeEmail(options.email);
+      const accountHash = email ? computeKeyedHash(`account:${email}`, secret) : "anonymous";
+      const passwordChangeKey = computeBucketKey(
+        "PASSWORD_CHANGE_ACCOUNT_IP",
+        `${accountHash}:${ipHash}`,
+        secret
+      );
+      const result = await recordBucketAttempt({
+        db,
+        bucketKey: passwordChangeKey,
+        bucketType: "PASSWORD_CHANGE_ACCOUNT_IP",
+        config: RATE_LIMIT_CONFIG.PASSWORD_CHANGE_ACCOUNT_IP,
+        now,
+      });
+
+      triggerOpportunisticCleanup(db);
+      return result;
     }
   } catch (err) {
     console.error("[RateLimit Record Failed Attempt Error]", err);
@@ -635,26 +834,22 @@ export async function recordFailedAttempt(
  * Internal helper: Updates an existing bucket record atomically in Prisma ORM.
  */
 async function updateExistingBucket(
-  db: any,
-  existing: any,
-  config: {
-    MAX_ATTEMPTS: number;
-    WINDOW_MS: number;
-    BASE_COOLDOWN_MS: number;
-    MAX_COOLDOWN_MS: number;
-  },
+  db: RateLimitPrismaClient,
+  existing: AuthRateLimitRecord,
+  config: RateLimitBucketConfig,
   now: Date
 ): Promise<RateLimitRecordResult> {
   const windowElapsed = now.getTime() - existing.windowStartTime.getTime();
-  const isWindowExpired = windowElapsed > config.WINDOW_MS;
-  const isCurrentlyBlocked = existing.blockedUntil && existing.blockedUntil > now;
+  const isWindowExpired = windowElapsed >= config.WINDOW_MS;
+  const isCurrentlyBlocked = Boolean(existing.blockedUntil && existing.blockedUntil > now);
 
   if (isWindowExpired && !isCurrentlyBlocked) {
-    // Reset window cleanly
+    // Reset window cleanly (exact parity with ATOMIC_UPSERT_SQL window-reset branch)
     const blocked = 1 >= config.MAX_ATTEMPTS;
     const blockedUntil = blocked
       ? new Date(now.getTime() + config.BASE_COOLDOWN_MS)
       : null;
+    const cooldownCount = blocked ? 1 : 0;
 
     const updated = await db.authRateLimit.update({
       where: { bucketKey: existing.bucketKey },
@@ -662,6 +857,7 @@ async function updateExistingBucket(
         attempts: 1,
         windowStartTime: now,
         blockedUntil,
+        cooldownCount,
         lastAttemptAt: now,
       },
     });
@@ -678,7 +874,7 @@ async function updateExistingBucket(
   const newAttempts = existing.attempts + 1;
   let blockedUntil = existing.blockedUntil;
   let newCooldownCount = existing.cooldownCount;
-  let blocked = Boolean(isCurrentlyBlocked);
+  let blocked = isCurrentlyBlocked;
 
   if (newAttempts >= config.MAX_ATTEMPTS) {
     const cooldownMs = calculateCooldownMs(
@@ -713,15 +909,10 @@ async function updateExistingBucket(
  * Internal helper: Clean ORM retry path that NEVER reuses an aborted transaction.
  */
 async function recordBucketAttemptWithOrm(params: {
-  db: any;
+  db: RateLimitPrismaClient;
   bucketKey: string;
   bucketType: BucketType;
-  config: {
-    MAX_ATTEMPTS: number;
-    WINDOW_MS: number;
-    BASE_COOLDOWN_MS: number;
-    MAX_COOLDOWN_MS: number;
-  };
+  config: RateLimitBucketConfig;
   now: Date;
 }): Promise<RateLimitRecordResult> {
   const { db, bucketKey, bucketType, config, now } = params;
@@ -759,10 +950,10 @@ async function recordBucketAttemptWithOrm(params: {
         blockedUntil: created.blockedUntil,
         cooldownCount: created.cooldownCount,
       };
-    } catch (err: any) {
+    } catch (err: unknown) {
       // Race condition: Another request created the bucket between findUnique and create.
       // On unique constraint violation (P2002), loop to attempt 1 in a CLEAN non-aborted statement!
-      if (attempt === 0 && (err.code === "P2002" || err.message?.includes("Unique constraint"))) {
+      if (attempt === 0 && isUniqueConstraintError(err)) {
         continue;
       }
       throw err;
@@ -778,15 +969,10 @@ async function recordBucketAttemptWithOrm(params: {
  * Falls back to clean non-aborted ORM retry loop when raw query execution is unavailable.
  */
 async function recordBucketAttempt(params: {
-  db: any;
+  db: RateLimitPrismaClient;
   bucketKey: string;
   bucketType: BucketType;
-  config: {
-    MAX_ATTEMPTS: number;
-    WINDOW_MS: number;
-    BASE_COOLDOWN_MS: number;
-    MAX_COOLDOWN_MS: number;
-  };
+  config: RateLimitBucketConfig;
   now: Date;
 }): Promise<RateLimitRecordResult> {
   const { db, bucketKey, bucketType, config, now } = params;
@@ -795,7 +981,7 @@ async function recordBucketAttempt(params: {
   // Concurrency-safe: serialized at row-level lock, evaluates attempts + cooldown atomically.
   if (typeof db.$queryRawUnsafe === "function") {
     try {
-      const recordId = `cuid_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      const recordId = `rl_${randomUUID()}`;
 
       const rows = await db.$queryRawUnsafe(
         ATOMIC_UPSERT_SQL,
@@ -825,12 +1011,12 @@ async function recordBucketAttempt(params: {
         };
       }
       throw new Error("Atomic UPSERT returned empty result set");
-    } catch (rawErr: any) {
+    } catch (rawErr: unknown) {
       // In production, NEVER silently fall back to an unsafe read-then-write ORM implementation.
       // Re-throw so caller logs a sanitized operational error and fails safely.
       console.error("[RateLimit Atomic UPSERT Operational Error]", {
         bucketType,
-        message: rawErr?.message || "Unknown database error during atomic UPSERT",
+        message: rawErr instanceof Error ? rawErr.message : "Unknown database error during atomic UPSERT",
       });
       throw rawErr;
     }
@@ -846,7 +1032,7 @@ async function recordBucketAttempt(params: {
  * Clears failed attempts and active cooldowns for the specific (Account, IP) combination.
  */
 export async function resetRateLimit(options: RateLimitOptions): Promise<void> {
-  const db = options.prismaClient || defaultPrisma;
+  const db = resolveDbClient(options.prismaClient);
   const secret = options.secret;
 
   try {
@@ -864,7 +1050,7 @@ export async function resetRateLimit(options: RateLimitOptions): Promise<void> {
       await db.authRateLimit.deleteMany({
         where: { bucketKey: accountIpKey },
       });
-    } else {
+    } else if (options.type === "RECOVERY") {
       const recoveryAccountKey = computeBucketKey(
         "RECOVERY_SOURCE_ACCOUNT",
         `${accountHash}:${ipHash}`,
@@ -872,6 +1058,20 @@ export async function resetRateLimit(options: RateLimitOptions): Promise<void> {
       );
       await db.authRateLimit.deleteMany({
         where: { bucketKey: recoveryAccountKey },
+      });
+    } else if (options.type === "REGISTER") {
+      const registerIpKey = computeBucketKey("REGISTER_IP", ipHash, secret);
+      await db.authRateLimit.deleteMany({
+        where: { bucketKey: registerIpKey },
+      });
+    } else {
+      const passwordChangeKey = computeBucketKey(
+        "PASSWORD_CHANGE_ACCOUNT_IP",
+        `${accountHash}:${ipHash}`,
+        secret
+      );
+      await db.authRateLimit.deleteMany({
+        where: { bucketKey: passwordChangeKey },
       });
     }
   } catch (err) {
@@ -883,8 +1083,8 @@ export async function resetRateLimit(options: RateLimitOptions): Promise<void> {
  * Opportunistically executes background cleanup of expired records if more than
  * THROTTLE_INTERVAL_MS (1 hour) has elapsed since the last execution.
  */
-export function triggerOpportunisticCleanup(prismaClient?: any): void {
-  const db = prismaClient || defaultPrisma;
+export function triggerOpportunisticCleanup(prismaClient?: RateLimitPrismaClient): void {
+  const db = resolveDbClient(prismaClient);
   if (!db) return;
   const nowMs = Date.now();
   if (nowMs - lastCleanupExecutionMs >= RATE_LIMIT_CONFIG.CLEANUP.THROTTLE_INTERVAL_MS) {
@@ -904,9 +1104,9 @@ export function triggerOpportunisticCleanup(prismaClient?: any): void {
  */
 export async function cleanupExpiredRateLimits(
   olderThanMs: number = RATE_LIMIT_CONFIG.CLEANUP.RETENTION_MS,
-  prismaClient?: any
+  prismaClient?: RateLimitPrismaClient
 ): Promise<{ count: number }> {
-  const db = prismaClient || defaultPrisma;
+  const db = resolveDbClient(prismaClient);
   if (!db) return { count: 0 };
   const cutoff = new Date(Date.now() - olderThanMs);
 

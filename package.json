@@ -10,8 +10,9 @@
   ],
   "scripts": {
     "build": "turbo run build",
-    "dev": "turbo run dev",
+    "dev": "turbo run dev --filter=@oms/web",
     "lint": "turbo run lint",
+    "pretest": "turbo run build --filter=@oms/shared --filter=@oms/database",
     "test": "node --test packages/shared/tests/unit/*.test.mjs",
     "test:integration": "node packages/shared/scripts/run-integration-tests.mjs",
     "typecheck": "turbo run typecheck",

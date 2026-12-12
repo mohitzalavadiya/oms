@@ -17,21 +17,51 @@ export const PROJECT_REF_REGEX = /^[a-z0-9_-]{10,40}$/i;
  */
 export function extractProjectRef(url) {
   if (!url || typeof url !== "string") return null;
+  const trimmed = url.trim();
 
-  // 1. Match https://<ref>.supabase.co
-  const httpMatch = url.match(/https:\/\/([a-z0-9_-]+)\.supabase\.co/i);
+  // 1. Match https://<ref>.supabase.co (strict hostname boundary to prevent suffix spoofing)
+  const httpMatch = trimmed.match(/^https:\/\/([a-z0-9_-]+)\.supabase\.co(?:[:\/]|$)/i);
   if (httpMatch) return httpMatch[1].toLowerCase();
 
   // 2. Match postgres.<ref>: in pooler user (Transaction Pooler or Session Pooler)
-  const poolerMatch = url.match(/postgres(?:ql)?:\/\/postgres\.([a-z0-9_-]+):/i);
+  const poolerMatch = trimmed.match(/^postgres(?:ql)?:\/\/postgres\.([a-z0-9_-]+):/i);
   if (poolerMatch) return poolerMatch[1].toLowerCase();
 
   // 3. Match db.<ref>.supabase.co in direct connections
-  const directMatch = url.match(/[@/]db\.([a-z0-9_-]+)\.supabase\.co/i);
+  const directMatch = trimmed.match(/^postgres(?:ql)?:\/\/[^@]+@db\.([a-z0-9_-]+)\.supabase\.co(?:[:\/]|$)/i);
   if (directMatch) return directMatch[1].toLowerCase();
 
   return null;
 }
+
+const DISALLOWED_DEPLOY_ENVS = new Set(["production", "prod", "staging", "stage"]);
+const DEPLOY_ENV_KEYS = [
+  "APP_ENV",
+  "OMS_ENV",
+  "ENVIRONMENT",
+  "VERCEL_ENV",
+  "NEXT_PUBLIC_APP_ENV",
+  "NEXT_PUBLIC_VERCEL_ENV",
+  "SUPABASE_ENV",
+];
+const ENV_OVERRIDE_KEYS = [
+  "DOTENV_CONFIG_PATH",
+  "OMS_ENV_FILE",
+  "ENV_FILE",
+  "PRISMA_ENV_FILE",
+];
+const PROTECTED_REF_KEYS = [
+  "PRODUCTION_SUPABASE_PROJECT_REF",
+  "PROD_SUPABASE_PROJECT_REF",
+  "STAGING_SUPABASE_PROJECT_REF",
+];
+const PLACEHOLDER_SNIPPETS = [
+  "placeholder-anon-key",
+  "placeholder-service-role-key",
+  "placeholder-project-ref",
+  "placeholder.supabase.co",
+  "postgres:postgres@localhost",
+];
 
 /**
  * Helper to safely mask a project reference in error messages and logs.
@@ -56,9 +86,10 @@ export function maskProjectRef(ref) {
  * careful secret and environment separation.
  *
  * @param {object} [env=process.env] - Environment variables object (allows injection for testing)
+ * @param {object} [options={}] - Optional additional preflight constraints (e.g., expectedProjectRef)
  * @returns {{ projectRef: string, environment: string }}
  */
-export function assertLiveSafetyPreflight(env = process.env) {
+export function assertLiveSafetyPreflight(env = process.env, options = {}) {
   // 1. Explicit opt-in verification
   if (env.OMS_RUN_LIVE_INTEGRATION_TESTS !== "true") {
     throw new Error(
@@ -69,12 +100,35 @@ export function assertLiveSafetyPreflight(env = process.env) {
     );
   }
 
-  // 2. Reject production environment
-  const nodeEnv = (env.NODE_ENV || "").toLowerCase();
+  // 2. Reject production / staging environment indicators
+  const nodeEnv = String(env.NODE_ENV || "").trim().toLowerCase();
   if (nodeEnv === "production" || nodeEnv === "prod") {
     throw new Error(
       "[OMS LIVE TEST SAFETY REFUSAL] Live integration tests CANNOT run when NODE_ENV is 'production'."
     );
+  }
+  if (DISALLOWED_DEPLOY_ENVS.has(nodeEnv)) {
+    throw new Error(
+      `[OMS LIVE TEST SAFETY REFUSAL] Live integration tests CANNOT run when NODE_ENV is '${nodeEnv}'.`
+    );
+  }
+
+  for (const key of DEPLOY_ENV_KEYS) {
+    const val = String(env[key] || "").trim().toLowerCase();
+    if (val && DISALLOWED_DEPLOY_ENVS.has(val)) {
+      throw new Error(
+        `[OMS LIVE TEST SAFETY REFUSAL] Live integration tests CANNOT run when ${key} is '${val}'.`
+      );
+    }
+  }
+
+  // 2b. Never allow fallback or redirection to an alternate .env file
+  for (const overrideKey of ENV_OVERRIDE_KEYS) {
+    if (env[overrideKey] && String(env[overrideKey]).trim() !== "") {
+      throw new Error(
+        `[OMS LIVE TEST SAFETY REFUSAL] Alternate environment file override (${overrideKey}) is prohibited for live integration tests.`
+      );
+    }
   }
 
   // 3. Required environment variables presence check (including DEV_SUPABASE_PROJECT_REF and DIRECT_URL)
@@ -94,6 +148,16 @@ export function assertLiveSafetyPreflight(env = process.env) {
     );
   }
 
+  // Reject unedited .env.example placeholder values
+  for (const key of requiredVars) {
+    const lowerVal = String(env[key]).trim().toLowerCase();
+    if (PLACEHOLDER_SNIPPETS.some((snippet) => lowerVal.includes(snippet))) {
+      throw new Error(
+        `[OMS LIVE TEST SAFETY REFUSAL] Configuration variable ${key} contains an uninitialized example placeholder.`
+      );
+    }
+  }
+
   // 4. Validate DEV_SUPABASE_PROJECT_REF format
   const devAllowlistRef = String(env.DEV_SUPABASE_PROJECT_REF).trim().toLowerCase();
   if (!PROJECT_REF_REGEX.test(devAllowlistRef)) {
@@ -101,6 +165,24 @@ export function assertLiveSafetyPreflight(env = process.env) {
       "[OMS LIVE TEST SAFETY REFUSAL] Malformed DEV_SUPABASE_PROJECT_REF allowlist. " +
       "Must be a valid alphanumeric Supabase project reference."
     );
+  }
+
+  // 4b. Verify optional expected dev ref override if provided via options or OMS_EXPECTED_SUPABASE_PROJECT_REF
+  const rawExpectedRef = options?.expectedProjectRef ?? env.OMS_EXPECTED_SUPABASE_PROJECT_REF;
+  if (rawExpectedRef !== undefined && String(rawExpectedRef).trim() !== "") {
+    const expectedRef = String(rawExpectedRef).trim().toLowerCase();
+    if (!PROJECT_REF_REGEX.test(expectedRef)) {
+      throw new Error(
+        "[OMS LIVE TEST SAFETY REFUSAL] Malformed OMS_EXPECTED_SUPABASE_PROJECT_REF. " +
+        "Must be a valid alphanumeric Supabase project reference."
+      );
+    }
+    if (devAllowlistRef !== expectedRef) {
+      throw new Error(
+        `[OMS LIVE TEST SAFETY REFUSAL] DEV_SUPABASE_PROJECT_REF allowlist (${maskProjectRef(devAllowlistRef)}) ` +
+        `does not match expected development project reference (${maskProjectRef(expectedRef)}).`
+      );
+    }
   }
 
   // 5. Project reference extraction from connection endpoints
@@ -150,20 +232,40 @@ export function assertLiveSafetyPreflight(env = process.env) {
     );
   }
 
+  // 7b. Explicitly reject if target matches any configured production/staging project reference
+  for (const protectedKey of PROTECTED_REF_KEYS) {
+    const rawProtected = env[protectedKey];
+    if (!rawProtected || String(rawProtected).trim() === "") continue;
+    const refs = String(rawProtected)
+      .split(/[\s,]+/)
+      .map((r) => r.trim().toLowerCase())
+      .filter(Boolean);
+    if (refs.includes(supabaseUrlRef) || refs.includes(devAllowlistRef)) {
+      throw new Error(
+        `[OMS LIVE TEST SAFETY REFUSAL] Target Supabase project reference (${maskProjectRef(supabaseUrlRef)}) ` +
+        `matches a protected non-development reference in ${protectedKey}.`
+      );
+    }
+  }
+
   // 8. Verification of development environment indicators
   if (env.NEXT_PUBLIC_SITE_URL) {
+    let siteUrl;
     try {
-      const siteUrl = new URL(env.NEXT_PUBLIC_SITE_URL);
-      const host = siteUrl.hostname.toLowerCase();
-      const isLocal = host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0";
-      const isDevSubdomain = host.includes("dev") || host.includes("test") || host.includes("preview");
-      if (!isLocal && !isDevSubdomain) {
-        throw new Error(
-          `[OMS LIVE TEST SAFETY REFUSAL] NEXT_PUBLIC_SITE_URL (${host}) is not recognized as a development/test host.`
-        );
-      }
-    } catch (e) {
-      if (e.message.includes("[OMS LIVE TEST SAFETY REFUSAL]")) throw e;
+      siteUrl = new URL(env.NEXT_PUBLIC_SITE_URL);
+    } catch {
+      throw new Error(
+        "[OMS LIVE TEST SAFETY REFUSAL] NEXT_PUBLIC_SITE_URL is not a valid URL."
+      );
+    }
+    const host = siteUrl.hostname.toLowerCase();
+    const hasProdOrStagingSegment = host.includes("prod") || host.includes("staging");
+    const isLocal = host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0";
+    const isDevSubdomain = host.includes("dev") || host.includes("test") || host.includes("preview");
+    if (hasProdOrStagingSegment || (!isLocal && !isDevSubdomain)) {
+      throw new Error(
+        `[OMS LIVE TEST SAFETY REFUSAL] NEXT_PUBLIC_SITE_URL (${host}) is not recognized as a development/test host.`
+      );
     }
   }
 
@@ -177,8 +279,9 @@ export function assertLiveSafetyPreflight(env = process.env) {
  * Prints a sanitized live-test notice banner. Never prints secrets or full project references.
  *
  * @param {{ projectRef: string, environment: string }} meta
+ * @param {{ executionMode?: string, testFiles?: string[] }} [options]
  */
-export function printLiveTestNotice(meta) {
+export function printLiveTestNotice(meta, options = {}) {
   const maskedRef = maskProjectRef(meta.projectRef);
 
   console.log("\n================================================================================");
@@ -186,6 +289,12 @@ export function printLiveTestNotice(meta) {
   console.log(` Target Environment : ${meta.environment.toUpperCase()} (verified)`);
   console.log(` Project Reference  : ${maskedRef} (matched DEV_SUPABASE_PROJECT_REF allowlist)`);
   console.log(" Opt-In Verified    : OMS_RUN_LIVE_INTEGRATION_TESTS=true");
+  if (options.executionMode) {
+    console.log(` Execution Mode     : ${options.executionMode}`);
+  }
+  if (Array.isArray(options.testFiles) && options.testFiles.length > 0) {
+    console.log(` Selected Suites    : ${options.testFiles.join(", ")}`);
+  }
   console.log(" Notice             : Connecting to development Supabase project.");
   console.log(" Safety Policy      : Isolated test IDs, strict manifests, zero-residual cleanup.");
   console.log("================================================================================\n");

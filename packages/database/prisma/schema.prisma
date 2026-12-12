@@ -31,7 +31,18 @@ model User {
   workspace    Workspace?
 
   // Audit trail
-  auditLogs    AuditLog[]  @relation("UserAuditLogs")
+  auditLogs           AuditLog[]           @relation("UserAuditLogs")
+  productCostChanges  ProductCostHistory[] @relation("UserProductCostHistory")
+  inventoryMovements  InventoryMovement[]  @relation("UserInventoryMovements")
+  returnRequests      ReturnRequest[]      @relation("UserReturnRequests")
+  returnInspections         ReturnInspection[]           @relation("UserReturnInspections")
+  qcEvidenceUploads         QCEvidence[]                 @relation("UserQcEvidence")
+  refundTransactions        RefundTransaction[]          @relation("UserRefundTransactions")
+  settlementImportProfiles  SettlementImportProfile[]    @relation("UserSettlementImportProfiles")
+  settlementImportBatches   SettlementImportBatch[]      @relation("UserSettlementImportBatches")
+  bankPayouts               BankPayout[]                 @relation("UserBankPayouts")
+  bankReconciliationMatches BankReconciliationMatch[]    @relation("UserBankReconciliationMatches")
+  resolvedDiscrepancies     ReconciliationDiscrepancy[]  @relation("UserResolvedDiscrepancies")
 
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
@@ -61,7 +72,22 @@ model Workspace {
   owner       User        @relation(fields: [ownerId], references: [id], onDelete: Restrict)
 
   // Audit logs scoped to this workspace
-  auditLogs   AuditLog[]  @relation("WorkspaceAuditLogs")
+  auditLogs           AuditLog[]           @relation("WorkspaceAuditLogs")
+
+  // Phase 3.2 OMS Domain Relations
+  marketplaceAccounts MarketplaceAccount[]
+  warehouse           Warehouse?
+  products            Product[]
+  orders              Order[]
+  webhookEvents              WebhookEvent[]
+  returnRequests             ReturnRequest[]
+  settlementImportProfiles   SettlementImportProfile[]
+  settlementImportBatches    SettlementImportBatch[]
+  settlementBatches          SettlementBatch[]
+  financialTransactions      FinancialTransaction[]
+  bankPayouts                BankPayout[]
+  bankReconciliationMatches  BankReconciliationMatch[]
+  reconciliationDiscrepancies ReconciliationDiscrepancy[]
 
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
@@ -70,26 +96,29 @@ model Workspace {
 }
 
 model AuditLog {
-  id          String      @id @default(cuid())
-  workspaceId String?
-  workspace   Workspace?  @relation("WorkspaceAuditLogs", fields: [workspaceId], references: [id], onDelete: SetNull)
+  id             String      @id @default(cuid())
+  workspaceId    String?
+  workspace      Workspace?  @relation("WorkspaceAuditLogs", fields: [workspaceId], references: [id], onDelete: SetNull)
 
-  actorId     String?
-  actor       User?       @relation("UserAuditLogs", fields: [actorId], references: [id], onDelete: SetNull)
+  actorId        String?
+  actor          User?       @relation("UserAuditLogs", fields: [actorId], references: [id], onDelete: SetNull)
 
-  action      String      // e.g., USER_REGISTERED, WORKSPACE_CREATED, etc.
-  resource    String      // e.g., User, Workspace, Session
-  resourceId  String?
-  metadata    Json?       // Safe metadata without sensitive tokens
-  ipAddress   String?
-  userAgent   String?
+  action         String      // e.g., USER_REGISTERED, WORKSPACE_CREATED, etc.
+  resource       String      // e.g., User, Workspace, Session
+  resourceId     String?
+  idempotencyKey String?     @unique
+  metadata       Json?       // Safe metadata without sensitive tokens
+  ipAddress      String?
+  userAgent      String?
 
-  createdAt   DateTime    @default(now())
+  createdAt      DateTime    @default(now())
 
   @@index([workspaceId])
   @@index([actorId])
   @@index([action])
   @@index([createdAt])
+  @@index([workspaceId, resource, resourceId])
+  returnItemsFromRto  ReturnItem[]         @relation("ReturnItemSourceDeliveryAuditLog")
 }
 
 model AuthRateLimit {
@@ -110,3 +139,1519 @@ model AuthRateLimit {
   @@index([windowStartTime])
 }
 
+// =============================================================================
+// Phase 3.2 OMS Domain Enums & 18 Approved MVP Entities
+// =============================================================================
+
+enum Channel {
+  AMAZON
+  FLIPKART
+  MEESHO
+}
+
+enum AccountStatus {
+  CONNECTED
+  DISCONNECTED
+  ERROR
+  SUSPENDED
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum StockBucket {
+  ON_HAND
+  DAMAGED
+  RESERVED
+  SAFETY_STOCK
+}
+
+enum MovementSourceType {
+  OPENING_STOCK
+  STOCK_RECEIPT
+  MANUAL_ADJUSTMENT
+  ORDER_RESERVE
+  RESERVATION_RELEASE
+  SHIPMENT_DISPATCH
+  DISPATCH_REVERSAL
+  RETURN_RESTOCK
+  RETURN_DAMAGED
+  RETURN_INSPECTION_REVERSAL
+  DAMAGE_CORRECTION
+  DAMAGE_WRITEOFF
+  SAFETY_STOCK_ADJUSTMENT
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  PACKED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  RTO
+}
+
+enum PaymentMethod {
+  PREPAID
+  COD
+}
+
+enum CodCollectionStatus {
+  NOT_APPLICABLE
+  UNVERIFIED
+  PARTIALLY_COLLECTED
+  COLLECTED
+}
+
+enum ShortageStatus {
+  OPEN
+  PARTIALLY_RESOLVED
+  RESOLVED
+  CANCELLED
+}
+
+enum ShipmentInternalStatus {
+  PENDING
+  PARTIALLY_PACKED
+  PACKED
+  READY_TO_DISPATCH
+  PARTIALLY_DISPATCHED
+  DISPATCHED
+  PARTIALLY_HANDED_OVER
+  IN_TRANSIT
+  DELIVERY_FAILED_AWAITING_RETRY
+  PARTIALLY_DELIVERED
+  DELIVERED
+  RTO_IN_PROGRESS
+  RTO_DELIVERED
+  MIXED_DELIVERED_AND_RTO
+  CANCELLED
+}
+
+enum ShipmentHandoverStatus {
+  PENDING_HANDOVER
+  PARTIALLY_HANDED_OVER
+  HANDED_OVER
+  RETURNED_TO_SELLER
+}
+
+enum DispatchEntryType {
+  DISPATCH
+  REVERSAL
+}
+
+enum SyncJobType {
+  ORDER_SYNC
+  INVENTORY_PUSH
+  LISTING_SYNC
+  SHIPMENT_SYNC
+  TOKEN_REFRESH
+}
+
+enum SyncJobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum WebhookResolutionStatus {
+  RESOLVED
+  IGNORED
+  FAILED
+  UNRESOLVED_NO_DEDUP
+}
+
+model MarketplaceAccount {
+  id                     String        @id @default(cuid())
+  workspaceId            String
+  workspace              Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  channel                Channel
+  displayName            String
+  externalSellerId       String
+  externalShopId         String?
+  status                 AccountStatus @default(CONNECTED)
+  isActive               Boolean       @default(true)
+  syncEnabled            Boolean       @default(true)
+  lastSyncedAt           DateTime?
+  lastError              String?
+
+  // OAuth refresh fencing (Phase 3.1 §11)
+  tokenRefreshLockOwner  String?
+  tokenRefreshGeneration Int           @default(0)
+  tokenRefreshExpiresAt  DateTime?
+  metadataJson           Json?
+
+  credentials            MarketplaceCredential[]
+  listings               MarketplaceListing[]
+  orders                 Order[]
+  syncJobs               MarketplaceSyncJob[]
+  easyShipSchedules      AmazonEasyShipSchedule[]
+  webhookEvents          WebhookEvent[]
+  returnRequests             ReturnRequest[]
+  refundTransactions         RefundTransaction[]
+  settlementImportProfiles   SettlementImportProfile[]
+  settlementImportBatches    SettlementImportBatch[]
+  settlementBatches          SettlementBatch[]
+  financialTransactions      FinancialTransaction[]
+  bankPayouts                BankPayout[]
+  bankReconciliationMatches  BankReconciliationMatch[]
+  reconciliationDiscrepancies ReconciliationDiscrepancy[]
+
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, channel, externalSellerId])
+  @@index([workspaceId, status, isActive])
+  @@index([channel, externalSellerId])
+}
+
+model MarketplaceCredential {
+  id                   String             @id @default(cuid())
+  workspaceId          String
+  marketplaceAccountId String
+  marketplaceAccount   MarketplaceAccount @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+
+  version              Int                @default(1)
+  isActive             Boolean            @default(true)
+  encryptedPayload     String
+  keyVersion           String             @default("v1")
+  expiresAt            DateTime?
+  rotatedAt            DateTime?
+  revokedAt            DateTime?
+
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([marketplaceAccountId, version])
+  @@index([workspaceId, marketplaceAccountId])
+}
+
+model Warehouse {
+  id                    String                 @id @default(cuid())
+  workspaceId           String                 @unique
+  workspace             Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  code                  String
+  name                  String
+  address               String?
+  city                  String?
+  state                 String?
+  pincode               String?
+  isDefault             Boolean                @default(true)
+  isActive              Boolean                @default(true)
+
+  inventoryBalances     InventoryBalance[]
+  inventoryMovements    InventoryMovement[]
+  inventoryReservations InventoryReservation[]
+  inventoryShortages    InventoryShortage[]
+  shipments             Shipment[]
+  returnInspections     ReturnInspection[]
+
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, code])
+}
+
+model Product {
+  id          String           @id @default(cuid())
+  workspaceId String
+  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  title       String
+  brand       String?
+  category    String?
+  description String?
+  hsnCode     String?
+  gstRate     Decimal?         @db.Decimal(5, 2)
+  status      ProductStatus    @default(ACTIVE)
+
+  variants    ProductVariant[]
+
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, status])
+}
+
+model ProductVariant {
+  id                    String                 @id @default(cuid())
+  workspaceId           String
+  productId             String
+  product               Product                @relation(fields: [workspaceId, productId], references: [workspaceId, id], onDelete: Restrict)
+
+  internalSku           String
+  title                 String?
+  attributesJson        Json?
+  barcode               String?
+  weightGrams           Int?
+  mrp                   Decimal?               @db.Decimal(12, 2)
+  isActive              Boolean                @default(true)
+
+  costHistory           ProductCostHistory[]
+  listings              MarketplaceListing[]
+  inventoryBalances     InventoryBalance[]
+  inventoryMovements    InventoryMovement[]
+  inventoryReservations InventoryReservation[]
+  inventoryShortages    InventoryShortage[]
+  orderItems            OrderItem[]
+  returnInspections     ReturnInspection[]
+
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, internalSku])
+  @@index([workspaceId, productId])
+  @@index([workspaceId, barcode])
+}
+
+model ProductCostHistory {
+  id               String         @id @default(cuid())
+  workspaceId      String
+  productVariantId String
+  productVariant   ProductVariant @relation(fields: [workspaceId, productVariantId], references: [workspaceId, id], onDelete: Restrict)
+
+  costPrice        Decimal        @db.Decimal(12, 2)
+  currency         String         @default("INR")
+  effectiveFrom    DateTime       @default(now())
+  effectiveTo      DateTime?
+  reason           String?
+  actorId          String?
+  actor            User?          @relation("UserProductCostHistory", fields: [actorId], references: [id], onDelete: SetNull)
+
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, productVariantId, effectiveFrom])
+}
+
+model MarketplaceListing {
+  id                   String             @id @default(cuid())
+  workspaceId          String
+  marketplaceAccountId String
+  marketplaceAccount   MarketplaceAccount @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+
+  productVariantId     String?
+  productVariant       ProductVariant?    @relation(fields: [workspaceId, productVariantId], references: [workspaceId, id], onDelete: Restrict)
+
+  externalSku          String
+  externalListingId    String?
+  externalProductId    String?
+  listingTitle         String?
+  listingStatus        String?
+  isActive             Boolean            @default(true)
+  lastSyncedAt         DateTime?
+  rawPayloadJson       Json?
+
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([marketplaceAccountId, externalSku])
+  @@index([workspaceId, productVariantId])
+  @@index([workspaceId, marketplaceAccountId])
+}
+
+model InventoryBalance {
+  id               String                 @id @default(cuid())
+  workspaceId      String
+  warehouseId      String
+  warehouse        Warehouse              @relation(fields: [workspaceId, warehouseId], references: [workspaceId, id], onDelete: Restrict)
+
+  productVariantId String
+  productVariant   ProductVariant         @relation(fields: [workspaceId, productVariantId], references: [workspaceId, id], onDelete: Restrict)
+
+  onHandQty        Int                    @default(0)
+  damagedQty       Int                    @default(0)
+  reservedQty      Int                    @default(0)
+  safetyStockQty   Int                    @default(0)
+
+  reservations     InventoryReservation[]
+
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([warehouseId, productVariantId])
+  @@index([workspaceId, productVariantId])
+}
+
+model InventoryMovement {
+  id               String             @id @default(cuid())
+  workspaceId      String
+  warehouseId      String
+  warehouse        Warehouse          @relation(fields: [workspaceId, warehouseId], references: [workspaceId, id], onDelete: Restrict)
+
+  productVariantId String
+  productVariant   ProductVariant     @relation(fields: [workspaceId, productVariantId], references: [workspaceId, id], onDelete: Restrict)
+
+  stockBucket      StockBucket
+  qtyDelta         Int
+  beforeQty        Int
+  afterQty         Int
+  sourceEventType  MovementSourceType
+  sourceEntityType String
+  sourceEntityId   String
+  sourceEventId    String
+  idempotencyKey   String             @unique
+  notes            String?
+
+  actorId          String?
+  actor            User?              @relation("UserInventoryMovements", fields: [actorId], references: [id], onDelete: SetNull)
+
+  createdAt        DateTime           @default(now())
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, warehouseId, productVariantId, stockBucket, createdAt])
+  @@index([workspaceId, sourceEntityType, sourceEntityId])
+
+  inspectionMovements        ReturnInspectionMovement[] @relation("InspectionMovementLink")
+  reversedInspectionLinks    ReturnInspectionMovement[] @relation("InspectionReversedOriginalMovement")
+}
+
+model InventoryReservation {
+  id                 String           @id @default(cuid())
+  workspaceId        String
+  orderItemId        String
+  orderItem          OrderItem        @relation(fields: [workspaceId, orderItemId], references: [workspaceId, id], onDelete: Restrict)
+
+  inventoryBalanceId String
+  inventoryBalance   InventoryBalance @relation(fields: [workspaceId, inventoryBalanceId], references: [workspaceId, id], onDelete: Restrict)
+
+  warehouseId        String
+  warehouse          Warehouse        @relation(fields: [workspaceId, warehouseId], references: [workspaceId, id], onDelete: Restrict)
+
+  productVariantId   String
+  productVariant     ProductVariant   @relation(fields: [workspaceId, productVariantId], references: [workspaceId, id], onDelete: Restrict)
+
+  reservedQty        Int
+  releasedQty        Int              @default(0)
+  consumedQty        Int              @default(0)
+  idempotencyKey     String           @unique
+
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, orderItemId, createdAt, id])
+  @@index([workspaceId, inventoryBalanceId])
+}
+
+model InventoryShortage {
+  id               String         @id @default(cuid())
+  workspaceId      String
+  orderId          String
+  order            Order          @relation(fields: [workspaceId, orderId], references: [workspaceId, id], onDelete: Restrict)
+
+  orderItemId      String         @unique
+  orderItem        OrderItem      @relation(fields: [workspaceId, orderItemId], references: [workspaceId, id], onDelete: Restrict)
+
+  warehouseId      String
+  warehouse        Warehouse      @relation(fields: [workspaceId, warehouseId], references: [workspaceId, id], onDelete: Restrict)
+
+  productVariantId String
+  productVariant   ProductVariant @relation(fields: [workspaceId, productVariantId], references: [workspaceId, id], onDelete: Restrict)
+
+  shortageQty      Int
+  resolvedQty      Int            @default(0)
+  status           ShortageStatus @default(OPEN)
+  idempotencyKey   String         @unique
+  detectedAt       DateTime       @default(now())
+  resolvedAt       DateTime?
+
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, productVariantId, status, detectedAt, id])
+  @@index([workspaceId, orderId])
+}
+
+model Order {
+  id                   String              @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId String
+  marketplaceAccount   MarketplaceAccount  @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+
+  channel              Channel
+  externalOrderId      String
+  orderStatus          OrderStatus         @default(PENDING)
+  paymentMethod        PaymentMethod
+  codCollectionStatus  CodCollectionStatus @default(NOT_APPLICABLE)
+  currency             String              @default("INR")
+  subtotalAmount       Decimal             @db.Decimal(12, 2)
+  discountAmount       Decimal             @default(0) @db.Decimal(12, 2)
+  taxAmount            Decimal             @default(0) @db.Decimal(12, 2)
+  shippingAmount       Decimal             @default(0) @db.Decimal(12, 2)
+  totalAmount          Decimal             @db.Decimal(12, 2)
+  codCollectedAmount   Decimal             @default(0) @db.Decimal(12, 2)
+  customerName         String?
+  shippingAddressJson  Json?
+  orderedAt            DateTime
+  rawPayloadJson       Json?
+
+  items                OrderItem[]
+  inventoryShortages   InventoryShortage[]
+  shipments            Shipment[]
+  easyShipSchedules    AmazonEasyShipSchedule[]
+  returnRequests              ReturnRequest[]
+  refundTransactions          RefundTransaction[]
+  financialTransactions       FinancialTransaction[]
+  reconciliationDiscrepancies ReconciliationDiscrepancy[]
+
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, marketplaceAccountId, id])
+  @@unique([marketplaceAccountId, externalOrderId])
+  @@index([workspaceId, orderedAt])
+  @@index([workspaceId, orderStatus, orderedAt])
+}
+
+model OrderItem {
+  id                        String                 @id @default(cuid())
+  workspaceId               String
+  orderId                   String
+  order                     Order                  @relation(fields: [workspaceId, orderId], references: [workspaceId, id], onDelete: Restrict)
+
+  productVariantId          String?
+  productVariant            ProductVariant?        @relation(fields: [workspaceId, productVariantId], references: [workspaceId, id], onDelete: Restrict)
+
+  externalLineKey           String
+  externalSku               String
+  title                     String?
+  quantity                  Int
+  cancelledQty              Int                    @default(0)
+  unitPrice                 Decimal                @db.Decimal(12, 2)
+  discountAmount            Decimal                @default(0) @db.Decimal(12, 2)
+  taxAmount                 Decimal                @default(0) @db.Decimal(12, 2)
+  lineTotal                 Decimal                @db.Decimal(12, 2)
+  estimatedUnitCostSnapshot Decimal?               @db.Decimal(12, 2)
+  currency                  String                 @default("INR")
+  rawPayloadJson            Json?
+
+  inventoryReservations     InventoryReservation[]
+  inventoryShortages        InventoryShortage[]
+  shipmentItems             ShipmentItem[]
+  shipmentDispatchItems     ShipmentDispatchItem[]
+  returnItems               ReturnItem[]
+  refundItems               RefundItem[]
+  financialTransactions     FinancialTransaction[]
+
+  createdAt                 DateTime               @default(now())
+  updatedAt                 DateTime               @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, orderId, id])
+  @@unique([orderId, externalLineKey])
+  @@index([workspaceId, productVariantId])
+}
+
+model Shipment {
+  id                 String                 @id @default(cuid())
+  workspaceId        String
+  orderId            String
+  order              Order                  @relation(fields: [workspaceId, orderId], references: [workspaceId, id], onDelete: Restrict)
+
+  warehouseId        String
+  warehouse          Warehouse              @relation(fields: [workspaceId, warehouseId], references: [workspaceId, id], onDelete: Restrict)
+
+  externalShipmentId String?
+  internalStatus     ShipmentInternalStatus @default(PENDING)
+  handoverStatus     ShipmentHandoverStatus @default(PENDING_HANDOVER)
+  carrierName        String?
+  awbNumber          String?
+  trackingUrl        String?
+  labelUrl           String?
+  weightKg           Decimal?               @db.Decimal(10, 3)
+  lengthCm           Decimal?               @db.Decimal(10, 2)
+  widthCm            Decimal?               @db.Decimal(10, 2)
+  heightCm           Decimal?               @db.Decimal(10, 2)
+  dispatchedAt       DateTime?
+  handedOverAt       DateTime?
+  deliveredAt        DateTime?
+  rtoInitiatedAt     DateTime?
+  rtoReceivedAt      DateTime?
+  readinessVersion   Int                    @default(0)
+  readyVersion       Int?
+  readyAt            DateTime?
+
+  items              ShipmentItem[]
+  dispatchItems      ShipmentDispatchItem[]
+  easyShipSchedule   AmazonEasyShipSchedule?
+
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, orderId])
+  @@index([workspaceId, internalStatus])
+  @@index([workspaceId, awbNumber])
+}
+
+model ShipmentItem {
+  id                String                 @id @default(cuid())
+  workspaceId       String
+  shipmentId        String
+  shipment          Shipment               @relation(fields: [workspaceId, shipmentId], references: [workspaceId, id], onDelete: Restrict)
+
+  orderItemId       String
+  orderItem         OrderItem              @relation(fields: [workspaceId, orderItemId], references: [workspaceId, id], onDelete: Restrict)
+
+  allocatedQty      Int
+  packedQty         Int                    @default(0)
+  dispatchedQty     Int                    @default(0)
+  handedOverQty     Int                    @default(0)
+  cancelledQty      Int                    @default(0)
+  deliveredQty      Int                    @default(0)
+  deliveryFailedQty Int                    @default(0)
+  rtoInitiatedQty   Int                    @default(0)
+  rtoReceivedQty    Int                    @default(0)
+
+  dispatchItems     ShipmentDispatchItem[]
+
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([shipmentId, orderItemId])
+  @@index([workspaceId, orderItemId])
+}
+
+model ShipmentDispatchItem {
+  id                         String                 @id @default(cuid())
+  workspaceId                String
+  shipmentId                 String
+  shipment                   Shipment               @relation(fields: [workspaceId, shipmentId], references: [workspaceId, id], onDelete: Restrict)
+
+  shipmentItemId             String
+  shipmentItem               ShipmentItem           @relation(fields: [workspaceId, shipmentItemId], references: [workspaceId, id], onDelete: Restrict)
+
+  orderItemId                String
+  orderItem                  OrderItem              @relation(fields: [workspaceId, orderItemId], references: [workspaceId, id], onDelete: Restrict)
+
+  entryType                  DispatchEntryType
+  parentDispatchItemId       String?
+  parentDispatchItem         ShipmentDispatchItem?  @relation("DispatchReversals", fields: [workspaceId, parentDispatchItemId], references: [workspaceId, id], onDelete: Restrict)
+  reversals                  ShipmentDispatchItem[] @relation("DispatchReversals")
+
+  dispatchEventId            String
+  dispatchSequence           Int
+  dispatchQty                Int
+  dispatchUnitCostSnapshot Decimal                @db.Decimal(12, 2)
+  currency                   String                 @default("INR")
+  reservationAllocationsJson Json
+  idempotencyKey             String                 @unique
+  dispatchedAt               DateTime               @default(now())
+
+  @@unique([workspaceId, id])
+  @@unique([shipmentItemId, dispatchSequence])
+  @@index([workspaceId, shipmentId])
+  @@index([workspaceId, shipmentItemId, dispatchedAt])
+  @@index([workspaceId, parentDispatchItemId])
+
+  returnInspectionAllocations ReturnInspectionDispatchAllocation[]
+}
+
+model MarketplaceSyncJob {
+  id                   String             @id @default(cuid())
+  workspaceId          String
+  marketplaceAccountId String
+  marketplaceAccount   MarketplaceAccount @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+
+  jobType              SyncJobType
+  status               SyncJobStatus      @default(QUEUED)
+  payloadJson          Json?
+  idempotencyKey       String?            @unique
+  lockedBy             String?
+  leaseGeneration      Int                @default(0)
+  leaseExpiresAt       DateTime?
+  attempts             Int                @default(0)
+  maxAttempts          Int                @default(5)
+  scheduledAt          DateTime           @default(now())
+  startedAt            DateTime?
+  completedAt          DateTime?
+  lastError            String?
+
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  @@unique([workspaceId, id])
+  @@index([status, scheduledAt])
+  @@index([workspaceId, marketplaceAccountId, jobType, status])
+}
+
+model WebhookEvent {
+  id                   String                  @id @default(cuid())
+  workspaceId          String?
+  workspace            Workspace?              @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  marketplaceAccountId String?
+  marketplaceAccount   MarketplaceAccount?     @relation(fields: [marketplaceAccountId], references: [id], onDelete: SetNull)
+
+  channel              Channel
+  eventType            String
+  externalEventId      String?
+  dedupKey             String                  @unique
+  resolutionStatus     WebhookResolutionStatus
+  signatureVerified    Boolean                 @default(false)
+  headersJson          Json?
+  payloadJson          Json
+  errorMessage         String?
+  receivedAt           DateTime                @default(now())
+  processedAt          DateTime?
+
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+
+  @@index([workspaceId, channel, resolutionStatus, receivedAt])
+  @@index([marketplaceAccountId, receivedAt])
+}
+
+// =============================================================================
+// Phase 3.5 — Returns, Quality Control (QC) & Refunds (10 Approved Entities)
+// =============================================================================
+
+enum ReturnType {
+  CUSTOMER_RETURN
+  RTO
+}
+
+enum ReturnRequestStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  CANCELLED
+  PICKUP_PENDING
+  IN_TRANSIT
+  RECEIVED
+  QC_IN_PROGRESS
+  QC_COMPLETED
+  CLOSED
+  CLOSED_UNRECEIVED
+}
+
+enum ReturnShipmentStatus {
+  PENDING
+  IN_TRANSIT
+  DELIVERED
+  LOST
+  CANCELLED
+}
+
+enum QcDisposition {
+  RESTOCK
+  DAMAGED
+  REPAIR
+  QUARANTINE
+  SCRAP
+  CLAIM_REJECTED
+}
+
+enum ReturnInspectionStatus {
+  ACTIVE
+  REVERSED
+}
+
+enum RejectedCustodyStatus {
+  HELD_REJECTED_CUSTODY
+  RETURNED_TO_BUYER
+  RETURNED_TO_MARKETPLACE
+  DISPOSED_BY_SELLER
+}
+
+enum InspectionMovementRole {
+  ORIGINAL
+  REVERSAL
+}
+
+enum RefundStatus {
+  REQUESTED
+  APPROVED
+  PENDING
+  INITIATED
+  COMPLETED
+  FAILED
+  REJECTED
+  REVERSED
+}
+
+enum RefundDisputeStatus {
+  NONE
+  DISPUTED
+  PARTIALLY_RECOVERED
+  FULLY_RECOVERED
+}
+
+model ReturnRequest {
+  id                   String              @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  orderId              String
+  order                Order               @relation(fields: [workspaceId, orderId], references: [workspaceId, id], onDelete: Restrict)
+
+  marketplaceAccountId String?
+  marketplaceAccount   MarketplaceAccount? @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+
+  returnNumber         String
+  returnType           ReturnType
+  status               ReturnRequestStatus @default(REQUESTED)
+  externalReturnId     String?
+  reasonCode           String?
+  reasonNotes          String?
+  idempotencyKey       String              @unique
+  requestedAt          DateTime            @default(now())
+  approvedAt           DateTime?
+  closedAt             DateTime?
+
+  createdById          String?
+  createdBy            User?               @relation("UserReturnRequests", fields: [createdById], references: [id], onDelete: SetNull)
+
+  items                ReturnItem[]
+  shipments            ReturnShipment[]
+  refundTransactions   RefundTransaction[]
+
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, returnNumber])
+  @@index([workspaceId, orderId])
+  @@index([workspaceId, status, requestedAt])
+}
+
+model ReturnItem {
+  id                       String               @id @default(cuid())
+  workspaceId              String
+  returnRequestId          String
+  returnRequest            ReturnRequest        @relation(fields: [workspaceId, returnRequestId], references: [workspaceId, id], onDelete: Restrict)
+
+  orderItemId              String
+  orderItem                OrderItem            @relation(fields: [workspaceId, orderItemId], references: [workspaceId, id], onDelete: Restrict)
+
+  sourceDeliveryAuditLogId String?
+  sourceDeliveryAuditLog   AuditLog?            @relation("ReturnItemSourceDeliveryAuditLog", fields: [sourceDeliveryAuditLogId], references: [id], onDelete: Restrict)
+
+  expectedQty              Int
+  receivedQty              Int                  @default(0)
+  lostInTransitQty         Int                  @default(0)
+  shortReceivedQty         Int                  @default(0)
+  cancelledUnshippedQty    Int                  @default(0)
+  restockedQty             Int                  @default(0)
+  damagedQty               Int                  @default(0)
+  rejectedQty              Int                  @default(0)
+  scrappedQty              Int                  @default(0)
+  reasonNotes              String?
+
+  shipmentItems            ReturnShipmentItem[]
+  inspections              ReturnInspection[]
+  refundItems              RefundItem[]
+
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, id, orderItemId])
+  @@unique([workspaceId, returnRequestId, orderItemId])
+  @@index([workspaceId, orderItemId])
+}
+
+model ReturnShipment {
+  id              String               @id @default(cuid())
+  workspaceId     String
+  returnRequestId String
+  returnRequest   ReturnRequest        @relation(fields: [workspaceId, returnRequestId], references: [workspaceId, id], onDelete: Restrict)
+
+  carrierName     String
+  awbNumber       String?
+  trackingUrl     String?
+  status          ReturnShipmentStatus @default(PENDING)
+  dispatchedAt    DateTime?
+  deliveredAt     DateTime?
+  lostAt          DateTime?
+  cancelledAt     DateTime?
+  notes           String?
+
+  items           ReturnShipmentItem[]
+
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, returnRequestId])
+  @@index([workspaceId, awbNumber])
+}
+
+model ReturnShipmentItem {
+  id               String         @id @default(cuid())
+  workspaceId      String
+  returnShipmentId String
+  returnShipment   ReturnShipment @relation(fields: [workspaceId, returnShipmentId], references: [workspaceId, id], onDelete: Restrict)
+
+  returnItemId     String
+  returnItem       ReturnItem     @relation(fields: [workspaceId, returnItemId], references: [workspaceId, id], onDelete: Restrict)
+
+  expectedQty      Int
+  shippedQty       Int            @default(0)
+  receivedQty      Int            @default(0)
+  shortReceivedQty Int            @default(0)
+
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, returnShipmentId, returnItemId])
+  @@index([workspaceId, returnItemId])
+}
+
+model ReturnInspection {
+  id                    String                             @id @default(cuid())
+  workspaceId           String
+  returnItemId          String
+  returnItem            ReturnItem                         @relation(fields: [workspaceId, returnItemId], references: [workspaceId, id], onDelete: Restrict)
+
+  warehouseId           String
+  warehouse             Warehouse                          @relation(fields: [workspaceId, warehouseId], references: [workspaceId, id], onDelete: Restrict)
+
+  productVariantId      String
+  productVariant        ProductVariant                     @relation(fields: [workspaceId, productVariantId], references: [workspaceId, id], onDelete: Restrict)
+
+  disposition           QcDisposition
+  status                ReturnInspectionStatus             @default(ACTIVE)
+  inspectedQty          Int
+  rejectedCustodyStatus RejectedCustodyStatus?
+  costAttributionSource String
+  notes                 String?
+  idempotencyKey        String                             @unique
+
+  inspectedById         String?
+  inspectedBy           User?                              @relation("UserReturnInspections", fields: [inspectedById], references: [id], onDelete: SetNull)
+  inspectedAt           DateTime                           @default(now())
+  reversedAt            DateTime?
+
+  movements             ReturnInspectionMovement[]
+  dispatchAllocations   ReturnInspectionDispatchAllocation[]
+  qcEvidence            QCEvidence[]
+
+  createdAt             DateTime                           @default(now())
+  updatedAt             DateTime                           @updatedAt
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, returnItemId, status])
+  @@index([workspaceId, warehouseId, productVariantId])
+}
+
+model ReturnInspectionMovement {
+  id                         String                     @id @default(cuid())
+  workspaceId                String
+  returnInspectionId         String
+  returnInspection           ReturnInspection           @relation(fields: [workspaceId, returnInspectionId], references: [workspaceId, id], onDelete: Restrict)
+
+  inventoryMovementId        String
+  inventoryMovement          InventoryMovement          @relation("InspectionMovementLink", fields: [workspaceId, inventoryMovementId], references: [workspaceId, id], onDelete: Restrict)
+
+  movementRole               InspectionMovementRole
+  reversedOriginalLinkId     String?
+  reversedOriginalRole       InspectionMovementRole?
+  reversedOriginalLink       ReturnInspectionMovement?  @relation("InspectionMovementReversal", fields: [workspaceId, reversedOriginalLinkId, reversedOriginalRole], references: [workspaceId, id, movementRole], onDelete: Restrict)
+  reversalLinks              ReturnInspectionMovement[] @relation("InspectionMovementReversal")
+
+  reversedOriginalMovementId String?
+  reversedOriginalMovement   InventoryMovement?         @relation("InspectionReversedOriginalMovement", fields: [workspaceId, reversedOriginalMovementId], references: [workspaceId, id], onDelete: Restrict)
+
+  createdAt                  DateTime                   @default(now())
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, id, movementRole])
+  @@unique([workspaceId, inventoryMovementId])
+  @@index([workspaceId, returnInspectionId, movementRole])
+}
+
+model ReturnInspectionDispatchAllocation {
+  id                     String               @id @default(cuid())
+  workspaceId            String
+  returnInspectionId     String
+  returnInspection       ReturnInspection     @relation(fields: [workspaceId, returnInspectionId], references: [workspaceId, id], onDelete: Restrict)
+
+  shipmentDispatchItemId String
+  shipmentDispatchItem   ShipmentDispatchItem @relation(fields: [workspaceId, shipmentDispatchItemId], references: [workspaceId, id], onDelete: Restrict)
+
+  allocationSeq          Int
+  allocatedQty           Int
+  unitCostSnapshot       Decimal              @db.Decimal(12, 2)
+
+  createdAt              DateTime             @default(now())
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, returnInspectionId, allocationSeq])
+  @@index([workspaceId, shipmentDispatchItemId])
+}
+
+model QCEvidence {
+  id                 String           @id @default(cuid())
+  workspaceId        String
+  returnInspectionId String
+  returnInspection   ReturnInspection @relation(fields: [workspaceId, returnInspectionId], references: [workspaceId, id], onDelete: Restrict)
+
+  storageBucket      String
+  storagePath        String
+  mimeType           String
+  fileSizeBytes      Int
+  sha256Hex          String
+  caption            String?
+
+  uploadedById       String?
+  uploadedBy         User?            @relation("UserQcEvidence", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  createdAt          DateTime         @default(now())
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, storageBucket, storagePath])
+  @@index([workspaceId, returnInspectionId])
+}
+
+model RefundTransaction {
+  id                              String              @id @default(cuid())
+  workspaceId                     String
+  orderId                         String
+  order                           Order               @relation(fields: [workspaceId, orderId], references: [workspaceId, id], onDelete: Restrict)
+
+  returnRequestId                 String?
+  returnRequest                   ReturnRequest?      @relation(fields: [workspaceId, returnRequestId], references: [workspaceId, id], onDelete: Restrict)
+
+  marketplaceAccountId            String?
+  marketplaceAccount              MarketplaceAccount? @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+
+  status                          RefundStatus        @default(REQUESTED)
+  disputeStatus                   RefundDisputeStatus @default(NONE)
+  totalRefundAmount               Decimal             @db.Decimal(12, 2)
+  permittedHeaderAdjustmentAmount Decimal             @default(0) @db.Decimal(12, 2)
+  recoveredHeaderAdjustmentAmount Decimal             @default(0) @db.Decimal(12, 2)
+  recoveredAmount                 Decimal             @default(0) @db.Decimal(12, 2)
+  disputedAmount                  Decimal             @default(0) @db.Decimal(12, 2)
+  currency                        String              @default("INR")
+  headerAdjustmentReason          String?
+  externalRefundId                String?
+  retryCount                      Int                 @default(0)
+  failureReason                   String?
+  idempotencyKey                  String              @unique
+
+  createdById                     String?
+  createdBy                       User?               @relation("UserRefundTransactions", fields: [createdById], references: [id], onDelete: SetNull)
+
+  items                           RefundItem[]
+  financialTransactions           FinancialTransaction[]
+  reconciliationDiscrepancies     ReconciliationDiscrepancy[]
+
+  createdAt                       DateTime            @default(now())
+  updatedAt                       DateTime            @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, orderId, id])
+  @@index([workspaceId, orderId, status])
+  @@index([workspaceId, returnRequestId])
+}
+
+model RefundItem {
+  id                  String            @id @default(cuid())
+  workspaceId         String
+  orderId             String
+  refundTransactionId String
+  refundTransaction   RefundTransaction @relation(fields: [workspaceId, orderId, refundTransactionId], references: [workspaceId, orderId, id], onDelete: Restrict)
+
+  orderItemId         String
+  orderItem           OrderItem         @relation(fields: [workspaceId, orderId, orderItemId], references: [workspaceId, orderId, id], onDelete: Restrict)
+
+  returnItemId        String?
+  returnItem          ReturnItem?       @relation(fields: [workspaceId, returnItemId, orderItemId], references: [workspaceId, id, orderItemId], onDelete: Restrict)
+
+  quantity            Int
+  amount              Decimal           @db.Decimal(12, 2)
+  recoveredAmount     Decimal           @default(0) @db.Decimal(12, 2)
+
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, orderId, refundTransactionId])
+  @@index([workspaceId, orderId, orderItemId])
+  @@index([workspaceId, returnItemId])
+}
+
+
+// =============================================================================
+// Phase 3.6: Settlement & Financial Reconciliation (Batch 1 — 7 Entities)
+// =============================================================================
+
+enum SettlementProfileStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum SettlementImportFileFormat {
+  CSV
+  XLSX
+}
+
+enum SettlementImportStatus {
+  PREVIEWED
+  COMMITTED
+  FAILED
+}
+
+enum SettlementBatchStatus {
+  OPEN
+  PARTIALLY_RECONCILED
+  RECONCILED
+  DISPUTED
+  VOID
+}
+
+enum FinancialTransactionType {
+  ORDER_SALE
+  SHIPPING_CREDIT
+  TAX_CREDIT
+  COMPENSATION
+  ADJUSTMENT_CREDIT
+  COMMISSION
+  CLOSING_FEE
+  SHIPPING_FEE
+  REVERSE_SHIPPING_FEE
+  REFUND_DEDUCTION
+  RTO_DEDUCTION
+  PENALTY
+  ADJUSTMENT_DEBIT
+  TAX_WITHHOLDING_TCS
+  TAX_WITHHOLDING_TDS
+}
+
+enum FinancialTransactionStatus {
+  PENDING
+  POSTED
+  SETTLED
+  DUPLICATE
+  VOID
+}
+
+enum FinancialMatchStatus {
+  UNMATCHED
+  AUTO_MATCHED
+  MANUAL_MATCHED
+  NOT_APPLICABLE
+  DISPUTED
+}
+
+enum BankPayoutVerificationLevel {
+  SELLER_REPORTED
+  EVIDENCE_ATTACHED
+  BANK_VERIFIED
+}
+
+enum BankReconciliationMatchStatus {
+  ACTIVE
+  REVERSED
+}
+
+enum ReconciliationDiscrepancyCategory {
+  UNMATCHED_ORDER
+  MISSING_SETTLEMENT
+  FEE_VARIANCE
+  REFUND_MISMATCH
+  OVERPAYMENT
+  UNDERPAYMENT
+  COD_UNVERIFIED
+  DUPLICATE_CONFLICT
+}
+
+enum ReconciliationDiscrepancyStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  WRITTEN_OFF
+  DISPUTED
+}
+
+model SettlementImportProfile {
+  id                         String                     @id @default(cuid())
+  workspaceId                String
+  workspace                  Workspace                  @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId       String
+  marketplaceAccount         MarketplaceAccount         @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+
+  profileName                String
+  version                    Int                        @default(1)
+  fileFormat                 SettlementImportFileFormat @default(CSV)
+  columnMappingJson          Json
+  transactionTypeMappingJson Json
+  signConventionJson         Json
+  requiredFieldsJson         Json
+  status                     SettlementProfileStatus    @default(ACTIVE)
+  idempotencyKey             String
+
+  createdById                String?
+  createdBy                  User?                      @relation("UserSettlementImportProfiles", fields: [createdById], references: [id], onDelete: SetNull)
+
+  importBatches              SettlementImportBatch[]
+
+  createdAt                  DateTime                   @default(now())
+  updatedAt                  DateTime                   @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, marketplaceAccountId, id])
+  @@unique([workspaceId, marketplaceAccountId, profileName, version])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, marketplaceAccountId, status])
+}
+
+model SettlementImportBatch {
+  id                    String                     @id @default(cuid())
+  workspaceId           String
+  workspace             Workspace                  @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId  String
+  marketplaceAccount    MarketplaceAccount         @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict, map: "SettlementImportBatch_ws_acct_fkey")
+
+  importProfileId       String
+  importProfile         SettlementImportProfile    @relation(fields: [workspaceId, marketplaceAccountId, importProfileId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "SettlementImportBatch_ws_acct_profile_fkey")
+  importProfileVersion  Int
+  mappingSnapshotJson   Json
+
+  fileName              String
+  fileMimeType          String
+  fileSizeBytes         Int
+  fileSha256            String
+  storageBucket         String
+  storagePath           String
+  status                SettlementImportStatus     @default(PREVIEWED)
+  totalRows             Int                        @default(0)
+  importedRows          Int                        @default(0)
+  duplicateRows         Int                        @default(0)
+  quarantinedRows       Int                        @default(0)
+  idempotencyKey        String
+
+  uploadedById          String?
+  uploadedBy            User?                      @relation("UserSettlementImportBatches", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  settlementBatches     SettlementBatch[]
+  financialTransactions FinancialTransaction[]
+
+  createdAt             DateTime                   @default(now())
+  committedAt           DateTime?
+  updatedAt             DateTime                   @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, marketplaceAccountId, id])
+  @@unique([workspaceId, idempotencyKey])
+  @@unique([workspaceId, marketplaceAccountId, fileSha256, importProfileId])
+  @@index([workspaceId, marketplaceAccountId, status, createdAt])
+}
+
+model SettlementBatch {
+  id                    String                      @id @default(cuid())
+  workspaceId           String
+  workspace             Workspace                   @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId  String
+  marketplaceAccount    MarketplaceAccount          @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict, map: "SettlementBatch_ws_acct_fkey")
+
+  importBatchId         String?
+  importBatch           SettlementImportBatch?      @relation(fields: [workspaceId, marketplaceAccountId, importBatchId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "SettlementBatch_ws_acct_import_fkey")
+
+  externalSettlementId  String
+  periodStart           DateTime
+  periodEnd             DateTime
+  settlementDate        DateTime
+  currency              String                      @default("INR")
+  grossCreditsAmount    Decimal                     @default(0) @db.Decimal(12, 2)
+  totalDeductionsAmount Decimal                     @default(0) @db.Decimal(12, 2)
+  expectedPayableAmount Decimal                     @default(0) @db.Decimal(12, 2)
+  status                SettlementBatchStatus       @default(OPEN)
+  idempotencyKey        String
+  reconciledAt          DateTime?
+
+  financialTransactions FinancialTransaction[]
+  bankMatches           BankReconciliationMatch[]
+  discrepancies         ReconciliationDiscrepancy[]
+
+  createdAt             DateTime                    @default(now())
+  updatedAt             DateTime                    @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, marketplaceAccountId, id])
+  @@unique([workspaceId, marketplaceAccountId, externalSettlementId])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, marketplaceAccountId, status, settlementDate])
+}
+
+model FinancialTransaction {
+  id                    String                      @id @default(cuid())
+  workspaceId           String
+  workspace             Workspace                   @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId  String
+  marketplaceAccount    MarketplaceAccount          @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict, map: "FinancialTransaction_ws_acct_fkey")
+
+  settlementBatchId     String?
+  settlementBatch       SettlementBatch?            @relation(fields: [workspaceId, marketplaceAccountId, settlementBatchId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "FinancialTransaction_ws_acct_batch_fkey")
+
+  importBatchId         String?
+  importBatch           SettlementImportBatch?      @relation(fields: [workspaceId, marketplaceAccountId, importBatchId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "FinancialTransaction_ws_acct_import_fkey")
+
+  orderId               String?
+  order                 Order?                      @relation(fields: [workspaceId, marketplaceAccountId, orderId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "FinancialTransaction_ws_acct_order_fkey")
+
+  orderItemId           String?
+  orderItem             OrderItem?                  @relation(fields: [workspaceId, orderId, orderItemId], references: [workspaceId, orderId, id], onDelete: Restrict)
+
+  refundTransactionId   String?
+  refundTransaction     RefundTransaction?          @relation(fields: [workspaceId, refundTransactionId], references: [workspaceId, id], onDelete: Restrict)
+
+  reversedTransactionId String?
+  reversedTransaction   FinancialTransaction?       @relation("FinancialTransactionReversal", fields: [workspaceId, reversedTransactionId], references: [workspaceId, id], onDelete: Restrict)
+  reversalTransaction   FinancialTransaction[]      @relation("FinancialTransactionReversal")
+
+  externalTransactionId String?
+  externalOrderId       String?
+  externalRefundId      String?
+  transactionType       FinancialTransactionType
+  status                FinancialTransactionStatus  @default(POSTED)
+  matchStatus           FinancialMatchStatus        @default(UNMATCHED)
+  amount                Decimal                     @db.Decimal(12, 2)
+  currency              String                      @default("INR")
+  occurredAt            DateTime
+  rawRowJson            Json
+  rowHash               String
+  idempotencyKey        String
+
+  discrepancies         ReconciliationDiscrepancy[]
+
+  createdAt             DateTime                    @default(now())
+  updatedAt             DateTime                    @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, marketplaceAccountId, settlementBatchId, status])
+  @@index([workspaceId, orderId])
+  @@index([workspaceId, refundTransactionId])
+  @@index([workspaceId, matchStatus])
+}
+
+model BankPayout {
+  id                   String                      @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace                   @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId String
+  marketplaceAccount   MarketplaceAccount          @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+
+  utrNumber            String
+  bankAccountLast4     String?
+  amountReceived       Decimal                     @db.Decimal(12, 2)
+  currency             String                      @default("INR")
+  receivedAt           DateTime
+  verificationLevel    BankPayoutVerificationLevel @default(SELLER_REPORTED)
+  evidenceBucket       String?
+  evidencePath         String?
+  notes                String?
+  idempotencyKey       String
+
+  createdById          String?
+  createdBy            User?                       @relation("UserBankPayouts", fields: [createdById], references: [id], onDelete: SetNull)
+
+  settlementMatches    BankReconciliationMatch[]
+
+  createdAt            DateTime                    @default(now())
+  updatedAt            DateTime                    @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, marketplaceAccountId, id])
+  @@unique([workspaceId, utrNumber])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, marketplaceAccountId, receivedAt])
+}
+
+model BankReconciliationMatch {
+  id                   String                        @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace                     @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId String
+  marketplaceAccount   MarketplaceAccount            @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict, map: "BankReconciliationMatch_ws_acct_fkey")
+
+  settlementBatchId    String
+  settlementBatch      SettlementBatch               @relation(fields: [workspaceId, marketplaceAccountId, settlementBatchId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "BankReconciliationMatch_ws_acct_batch_fkey")
+
+  bankPayoutId         String
+  bankPayout           BankPayout                    @relation(fields: [workspaceId, marketplaceAccountId, bankPayoutId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "BankReconciliationMatch_ws_acct_payout_fkey")
+
+  allocationSequence   Int
+  matchedAmount        Decimal                       @db.Decimal(12, 2)
+  status               BankReconciliationMatchStatus @default(ACTIVE)
+  reversedAt           DateTime?
+  reversalReason       String?
+  idempotencyKey       String
+
+  matchedById          String?
+  matchedBy            User?                         @relation("UserBankReconciliationMatches", fields: [matchedById], references: [id], onDelete: SetNull)
+
+  createdAt            DateTime                      @default(now())
+  updatedAt            DateTime                      @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, settlementBatchId, bankPayoutId, allocationSequence])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, bankPayoutId, status])
+  @@index([workspaceId, settlementBatchId, status])
+}
+
+model ReconciliationDiscrepancy {
+  id                     String                            @id @default(cuid())
+  workspaceId            String
+  workspace              Workspace                         @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  marketplaceAccountId   String
+  marketplaceAccount     MarketplaceAccount                @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict, map: "ReconciliationDiscrepancy_ws_acct_fkey")
+
+  settlementBatchId      String?
+  settlementBatch        SettlementBatch?                  @relation(fields: [workspaceId, marketplaceAccountId, settlementBatchId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "ReconciliationDiscrepancy_ws_acct_batch_fkey")
+
+  financialTransactionId String?
+  financialTransaction   FinancialTransaction?             @relation(fields: [workspaceId, financialTransactionId], references: [workspaceId, id], onDelete: Restrict)
+
+  orderId                String?
+  order                  Order?                            @relation(fields: [workspaceId, marketplaceAccountId, orderId], references: [workspaceId, marketplaceAccountId, id], onDelete: Restrict, map: "ReconciliationDiscrepancy_ws_acct_order_fkey")
+
+  refundTransactionId    String?
+  refundTransaction      RefundTransaction?                @relation(fields: [workspaceId, refundTransactionId], references: [workspaceId, id], onDelete: Restrict)
+
+  category               ReconciliationDiscrepancyCategory
+  expectedAmount         Decimal                           @db.Decimal(12, 2)
+  actualAmount           Decimal                           @db.Decimal(12, 2)
+  varianceAmount         Decimal                           @db.Decimal(12, 2)
+  status                 ReconciliationDiscrepancyStatus   @default(OPEN)
+  resolutionType         String?
+  resolutionNotes        String?
+  reopenCount            Int                               @default(0)
+  idempotencyKey         String
+
+  resolvedById           String?
+  resolvedBy             User?                             @relation("UserResolvedDiscrepancies", fields: [resolvedById], references: [id], onDelete: SetNull)
+  resolvedAt             DateTime?
+
+  createdAt              DateTime                          @default(now())
+  updatedAt              DateTime                          @updatedAt
+
+  @@unique([workspaceId, id])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, marketplaceAccountId, status, category])
+  @@index([workspaceId, settlementBatchId])
+  @@index([workspaceId, orderId])
+}
+
+enum EasyShipScheduleState {
+  CLAIMED
+  REQUEST_IN_PROGRESS
+  SUCCEEDED
+  FAILED_RETRYABLE
+  FAILED_PERMANENT
+  RECONCILIATION_REQUIRED
+  MANUAL_REVIEW_REQUIRED
+}
+
+model AmazonEasyShipSchedule {
+  id                   String                @id @default(cuid())
+  workspaceId          String
+  shipmentId           String
+  shipment             Shipment              @relation(fields: [workspaceId, shipmentId], references: [workspaceId, id], onDelete: Restrict)
+  orderId              String
+  order                Order                 @relation(fields: [workspaceId, orderId], references: [workspaceId, id], onDelete: Restrict)
+  marketplaceAccountId String
+  marketplaceAccount   MarketplaceAccount    @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+  idempotencyKey       String
+  requestFingerprint   String
+  state                EasyShipScheduleState @default(CLAIMED)
+  attemptVersion       Int                   @default(1)
+  leaseOwner           String?
+  leaseExpiresAt       DateTime?
+  mayHaveReachedAmazon Boolean               @default(false)
+  amazonOrderId        String
+  scheduledPackageId   String?
+  slotId               String
+  lastErrorCode        String?
+  lastErrorMessage     String?
+  reconcileAttemptCount Int                  @default(0)
+  nextReconcileAt      DateTime?
+  lastReconcileAt      DateTime?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@unique([workspaceId, shipmentId])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, state, leaseExpiresAt])
+  documents            AmazonEasyShipDocument[]
+}
+
+enum EasyShipDocumentState {
+  CLAIMED
+  FEED_DOCUMENT_CREATED
+  FEED_UPLOADED
+  FEED_SUBMITTED
+  FEED_PROCESSING
+  DOCUMENT_AVAILABLE
+  FAILED_RETRYABLE
+  FAILED_PERMANENT
+  MANUAL_REVIEW_REQUIRED
+  EXPIRED_DELETED
+}
+
+model AmazonEasyShipDocument {
+  id                   String                @id @default(cuid())
+  workspaceId          String
+  scheduleId           String
+  schedule             AmazonEasyShipSchedule @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
+  marketplaceAccountId String
+  documentType         String
+  idempotencyKey       String
+  requestFingerprint   String
+  state                EasyShipDocumentState @default(CLAIMED)
+  attemptVersion       Int                   @default(1)
+  leaseOwner           String?
+  leaseExpiresAt       DateTime?
+  amazonFeedDocumentId String?
+  amazonFeedId         String?
+  resultFeedDocumentId String?
+  storageBucket        String?
+  storagePath          String?
+  pollAttemptCount     Int                   @default(0)
+  nextPollAt           DateTime?
+  expiresAt            DateTime?
+  deletedAt            DateTime?
+  lastErrorCode        String?
+  lastErrorMessage     String?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@unique([workspaceId, scheduleId, documentType])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, state, expiresAt])
+}

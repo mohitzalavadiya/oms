@@ -1,51 +1,50 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {
+  registrationSchema,
+  passwordValidation,
+  PASSWORD_REGEX,
+  USER_ROLES,
+} from "../../dist/index.js";
 
-// Import validation logic
-import * as yup from "yup";
-
-const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,}$/;
-
-const registrationSchema = yup.object().shape({
-  fullName: yup.string().trim().min(2, "Full name must be at least 2 characters").required("Full name is required"),
-  businessName: yup.string().trim().min(2, "Business name must be at least 2 characters").required("Business name is required"),
-  email: yup.string().trim().email("Please enter a valid email address").required("Email address is required"),
-  mobileNumber: yup.string().trim().matches(/^[6-9]\d{9}$/, "Please enter a valid 10-digit Indian mobile number").required("Mobile number is required"),
-  password: yup.string().matches(PASSWORD_REGEX, "Password does not meet security requirements").required("Password is required"),
-  confirmPassword: yup.string().oneOf([yup.ref("password")], "Passwords do not match").required("Please confirm your password"),
-  legalBusinessName: yup.string().trim().optional(),
-  businessAddress: yup.string().trim().optional(),
-  city: yup.string().trim().optional(),
-  pincode: yup.string().trim().matches(/^\d{6}$/, "Pincode must be 6 digits").optional().nullable(),
-  gstin: yup.string().trim().matches(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/, "Invalid GSTIN format").optional().nullable(),
-  state: yup.string().trim().optional(),
-});
+function meetsPasswordPolicy(candidate) {
+  return (
+    candidate.length >= PASSWORD_REGEX.MIN_LENGTH &&
+    PASSWORD_REGEX.HAS_UPPERCASE.test(candidate) &&
+    PASSWORD_REGEX.HAS_LOWERCASE.test(candidate) &&
+    PASSWORD_REGEX.HAS_NUMBER.test(candidate) &&
+    PASSWORD_REGEX.HAS_SPECIAL.test(candidate)
+  );
+}
 
 test("Password Policy Validation", async (t) => {
   await t.test("accepts passwords fulfilling all 5 criteria", () => {
-    assert.strictEqual(PASSWORD_REGEX.test("StrongP@ssw0rd!"), true);
-    assert.strictEqual(PASSWORD_REGEX.test("Abcd1234#"), true);
-    assert.strictEqual(PASSWORD_REGEX.test("Surat@OMS2026"), true);
+    assert.strictEqual(meetsPasswordPolicy("StrongP@ssw0rd!"), true);
+    assert.strictEqual(passwordValidation.isValidSync("StrongP@ssw0rd!"), true);
+    assert.strictEqual(meetsPasswordPolicy("Abcd1234#"), true);
+    assert.strictEqual(meetsPasswordPolicy("Surat@OMS2026"), true);
   });
 
   await t.test("rejects passwords under 8 characters", () => {
-    assert.strictEqual(PASSWORD_REGEX.test("Aa1!"), false);
+    assert.strictEqual(meetsPasswordPolicy("Aa1!"), false);
+    assert.strictEqual(passwordValidation.isValidSync("Aa1!"), false);
   });
 
   await t.test("rejects passwords missing uppercase", () => {
-    assert.strictEqual(PASSWORD_REGEX.test("weakpassw0rd!"), false);
+    assert.strictEqual(meetsPasswordPolicy("weakpassw0rd!"), false);
+    assert.strictEqual(passwordValidation.isValidSync("weakpassw0rd!"), false);
   });
 
   await t.test("rejects passwords missing lowercase", () => {
-    assert.strictEqual(PASSWORD_REGEX.test("STRONGPASSW0RD!"), false);
+    assert.strictEqual(meetsPasswordPolicy("STRONGPASSW0RD!"), false);
   });
 
   await t.test("rejects passwords missing number", () => {
-    assert.strictEqual(PASSWORD_REGEX.test("StrongPassword!"), false);
+    assert.strictEqual(meetsPasswordPolicy("StrongPassword!"), false);
   });
 
   await t.test("rejects passwords missing special character", () => {
-    assert.strictEqual(PASSWORD_REGEX.test("StrongPassword12"), false);
+    assert.strictEqual(meetsPasswordPolicy("StrongPassword12"), false);
   });
 });
 
@@ -67,6 +66,22 @@ test("Registration Validation Schema", async (t) => {
     const validated = await registrationSchema.validate(validData);
     assert.strictEqual(validated.email, "mohit@example.com");
     assert.strictEqual(validated.businessName, "Surat Textiles Co.");
+  });
+
+  await t.test("rejects Indian pincodes starting with 0 using shared schema", async () => {
+    await assert.rejects(
+      () =>
+        registrationSchema.validate({
+          fullName: "Mohit Zalavadiya",
+          businessName: "Surat Textiles Co.",
+          email: "mohit@example.com",
+          mobileNumber: "9876543210",
+          password: "SecurePassword123!",
+          confirmPassword: "SecurePassword123!",
+          pincode: "012345",
+        }),
+      (err) => err.name === "ValidationError"
+    );
   });
 
   await t.test("fails when required fields are missing", async () => {
@@ -119,10 +134,7 @@ test("Registration Validation Schema", async (t) => {
 });
 
 test("Role and Access Control Logic", async (t) => {
-  const ROLES = {
-    PLATFORM_ADMIN: "PLATFORM_ADMIN",
-    BUSINESS_OWNER: "BUSINESS_OWNER",
-  };
+  const ROLES = USER_ROLES;
 
   await t.test("strictly allows only approved roles", () => {
     assert.strictEqual(Object.keys(ROLES).length, 2);

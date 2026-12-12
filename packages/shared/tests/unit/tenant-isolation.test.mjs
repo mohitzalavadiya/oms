@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as yup from "yup";
+import {
+  updateBusinessProfileSchema as businessProfileSchema,
+  updateAccountProfileSchema as accountProfileSchema,
+} from "../../dist/index.js";
 
 /**
  * OMS Phase 2 Final Tenant Isolation, Authorization & Inactivity Verification Test Suite
@@ -56,28 +59,6 @@ function requirePlatformAdminGuard(session) {
   }
   return authSession;
 }
-
-// Mirror of packages/shared/src/schemas/business.ts
-const businessProfileSchema = yup.object().shape({
-  name: yup.string().trim().required().min(2).max(120),
-  legalName: yup.string().trim().max(150).optional().nullable(),
-  email: yup.string().trim().lowercase().email().optional().nullable(),
-  phone: yup.string().matches(/^[6-9]\d{9}$/, "Invalid phone").optional().nullable(),
-  address: yup.string().trim().max(250).optional().nullable(),
-  city: yup.string().trim().max(60).optional().nullable(),
-  pincode: yup.string().matches(/^[1-9][0-9]{5}$/, "Invalid pincode").optional().nullable(),
-  state: yup.string().trim().optional().nullable(),
-  gstin: yup.string().matches(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/).optional().nullable(),
-  timezone: yup.string().optional(),
-  currency: yup.string().optional(),
-  dateFormat: yup.string().optional(),
-});
-
-// Mirror of packages/shared/src/schemas/account.ts
-const accountProfileSchema = yup.object().shape({
-  fullName: yup.string().trim().required().min(2).max(100),
-  mobileNumber: yup.string().matches(/^[6-9]\d{9}$/, "Invalid mobile").optional().nullable(),
-});
 
 // Production Inactivity Algorithm matching apps/web/src/lib/auth/inactivity.ts
 const INACTIVITY_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000; // 7 days in ms

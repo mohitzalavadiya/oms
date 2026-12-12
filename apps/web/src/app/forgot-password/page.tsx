@@ -45,19 +45,19 @@ export default function ForgotPasswordPage() {
     >
       {submitted ? (
         <div className="space-y-4 text-center py-2">
-          <div className="size-12 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto shadow-2xs">
+          <div className="size-12 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto shadow-xs">
             <MailCheck className="size-6" />
           </div>
           <div className="space-y-1.5">
-            <h2 className="text-sm font-semibold text-foreground">Password Recovery Sent</h2>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              If an active account exists for <strong className="text-foreground">{formik.values.email}</strong>, we have sent instructions to reset your password.
+            <h2 className="text-sm font-bold text-slate-900">Password Recovery Sent</h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              If an active account exists for <strong className="text-slate-800">{formik.values.email}</strong>, we have sent instructions to reset your password.
             </p>
           </div>
           <div className="pt-2">
             <Link
               href="/login"
-              className="inline-flex items-center justify-center gap-1.5 text-xs text-primary font-semibold hover:underline"
+              className="inline-flex items-center justify-center gap-1.5 text-xs text-indigo-600 font-bold hover:text-indigo-700"
             >
               <ArrowLeft className="size-3.5" />
               Return to login
@@ -67,14 +67,14 @@ export default function ForgotPasswordPage() {
       ) : (
         <form onSubmit={formik.handleSubmit} className="space-y-4" noValidate>
           {serverError && (
-            <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive flex items-start gap-2.5">
-              <AlertCircle className="size-4 shrink-0 mt-0.5" />
-              <span className="leading-relaxed">{serverError}</span>
+            <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl p-3 flex items-center gap-2">
+              <AlertCircle className="size-4 shrink-0 text-rose-600" />
+              <span className="leading-relaxed font-medium">{serverError}</span>
             </div>
           )}
 
           <FormFieldWrapper
-            label="Email address"
+            label="Email Address"
             required
             htmlFor="email"
             error={formik.touched.email ? formik.errors.email : undefined}
@@ -92,14 +92,14 @@ export default function ForgotPasswordPage() {
                 onChange={formik.handleChange}
                 onBlur={formik.handleBlur}
                 disabled={formik.isSubmitting}
-                className="h-10 text-xs pl-9"
+                className="pl-9 h-10 text-xs font-medium rounded-xl border-slate-200 focus:border-indigo-500 bg-white/70"
               />
             </div>
           </FormFieldWrapper>
 
           <Button
             type="submit"
-            className="w-full h-10.5 font-bold cursor-pointer bg-primary hover:bg-[#1E40AF] text-white shadow-md shadow-blue-600/20 text-xs rounded-xl transition-all"
+            className="w-full h-10 font-bold cursor-pointer text-xs rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs"
             disabled={formik.isSubmitting}
           >
             {formik.isSubmitting ? (
@@ -112,10 +112,10 @@ export default function ForgotPasswordPage() {
             )}
           </Button>
 
-          <div className="text-center pt-2 border-t border-border/60">
+          <div className="text-center pt-3 border-t border-slate-100">
             <Link
               href="/login"
-              className="inline-flex items-center justify-center gap-1.5 text-xs text-muted-foreground hover:text-foreground font-medium transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 text-xs text-slate-500 hover:text-slate-800 font-semibold transition-colors"
             >
               <ArrowLeft className="size-3.5" />
               Back to sign in

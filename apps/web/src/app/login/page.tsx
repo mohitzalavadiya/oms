@@ -9,7 +9,7 @@ import { FormFieldWrapper } from "@/components/shared/FormFieldWrapper";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { loginSchema, type LoginInput } from "@oms/shared";
+import { loginSchema, sanitizeInternalRedirectPath, type LoginInput } from "@oms/shared";
 import { loginAction } from "@/actions/auth";
 import { toast } from "sonner";
 import { Eye, EyeOff, AlertCircle, Mail, Lock } from "lucide-react";
@@ -25,6 +25,15 @@ function LoginForm() {
     }
     if (errorParam === "incomplete_provisioning") {
       return "Workspace provisioning is incomplete. Please log in again to recover.";
+    }
+    if (errorParam === "session_expired") {
+      return "Your session expired due to inactivity. Please log in again.";
+    }
+    if (errorParam === "auth_callback_failed") {
+      return "Authentication link is invalid or has expired. Please try logging in again.";
+    }
+    if (errorParam === "forbidden") {
+      return "You do not have permission to access that area.";
     }
     return null;
   });
@@ -43,7 +52,11 @@ function LoginForm() {
           toast.success("Welcome back!", {
             description: "Redirecting to your workspace...",
           });
-          const redirectTo = searchParams.get("redirectTo") || result.redirectUrl || "/";
+          const safeDefault = sanitizeInternalRedirectPath(result.redirectUrl, "/");
+          const redirectTo = sanitizeInternalRedirectPath(
+            searchParams.get("redirectTo"),
+            safeDefault
+          );
           router.push(redirectTo);
           router.refresh();
         } else {
@@ -60,15 +73,15 @@ function LoginForm() {
   return (
     <form onSubmit={formik.handleSubmit} className="space-y-4" noValidate>
       {serverError && (
-        <div className="rounded-xl border border-destructive/30 bg-rose-50 p-3 text-xs text-destructive flex items-start gap-2.5">
-          <AlertCircle className="size-4 shrink-0 mt-0.5" />
-          <span className="leading-relaxed">{serverError}</span>
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl p-3 flex items-center gap-2">
+          <AlertCircle className="size-4 shrink-0 text-rose-600" />
+          <span className="leading-relaxed font-medium">{serverError}</span>
         </div>
       )}
 
       {/* Email */}
       <FormFieldWrapper
-        label="Email address"
+        label="Email Address"
         required
         htmlFor="email"
         error={formik.touched.email ? formik.errors.email : undefined}
@@ -85,7 +98,7 @@ function LoginForm() {
             onChange={formik.handleChange}
             onBlur={formik.handleBlur}
             disabled={formik.isSubmitting}
-            className="h-10 text-xs pl-9"
+            className="pl-9 h-10 text-xs font-medium rounded-xl border-slate-200 focus:border-indigo-500 bg-white/70"
           />
         </div>
       </FormFieldWrapper>
@@ -109,7 +122,7 @@ function LoginForm() {
             onChange={formik.handleChange}
             onBlur={formik.handleBlur}
             disabled={formik.isSubmitting}
-            className="h-10 text-xs pl-9 pr-10"
+            className="pl-9 pr-10 h-10 text-xs font-medium rounded-xl border-slate-200 focus:border-indigo-500 bg-white/70"
           />
           <button
             type="button"
@@ -126,7 +139,7 @@ function LoginForm() {
       <div className="flex items-center justify-end">
         <Link
           href="/forgot-password"
-          className="text-xs text-primary hover:text-[#1E40AF] hover:underline font-semibold"
+          className="text-xs text-indigo-600 hover:text-indigo-700 font-semibold"
         >
           Forgot password?
         </Link>
@@ -135,7 +148,7 @@ function LoginForm() {
       {/* Submit Button */}
       <Button
         type="submit"
-        className="w-full h-10.5 font-bold cursor-pointer bg-primary hover:bg-[#1E40AF] text-white shadow-md shadow-blue-600/20 text-xs rounded-xl"
+        className="w-full h-10 font-bold cursor-pointer text-xs rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs"
         disabled={formik.isSubmitting}
       >
         {formik.isSubmitting ? (
@@ -149,10 +162,10 @@ function LoginForm() {
       </Button>
 
       {/* Registration Link */}
-      <div className="text-center pt-2 border-t border-border/80">
-        <p className="text-xs text-muted-foreground">
+      <div className="text-center pt-3 border-t border-slate-100">
+        <p className="text-xs text-slate-500">
           Don&apos;t have a workspace yet?{" "}
-          <Link href="/register" className="text-primary font-bold hover:underline">
+          <Link href="/register" className="text-indigo-600 font-bold hover:text-indigo-700">
             Register business
           </Link>
         </p>
@@ -179,4 +192,3 @@ export default function LoginPage() {
     </AuthLayout>
   );
 }
-

@@ -1,11 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   PROJECT_REF_REGEX,
   extractProjectRef,
   maskProjectRef,
   assertLiveSafetyPreflight,
 } from "../integration/safety-guard.mjs";
+import {
+  parseRunnerArgs,
+  resolveIntegrationTestFiles,
+  verifyCanonicalRootEnvIntegrity,
+} from "../../scripts/run-integration-tests.mjs";
 
 /**
  * ==============================================================================
@@ -307,5 +316,203 @@ test("Live Test Safety Preflight Guard (Offline Unit Tests)", async (t) => {
       caughtError.message.includes(maskProjectRef(SYNTHETIC_OTHER_REF)),
       "Masked target project reference should be present for diagnostics"
     );
+  });
+
+  await t.test("19. Refuses staging/production via non-NODE_ENV environment flags and alternate env overrides", () => {
+    for (const key of ["APP_ENV", "OMS_ENV", "VERCEL_ENV", "NEXT_PUBLIC_APP_ENV", "SUPABASE_ENV"]) {
+      for (const value of ["production", "prod", "staging"]) {
+        const env = { ...VALID_DEV_CONFIG, [key]: value };
+        assert.throws(
+          () => assertLiveSafetyPreflight(env),
+          /\[OMS LIVE TEST SAFETY REFUSAL\] Live integration tests CANNOT run/
+        );
+      }
+    }
+
+    for (const overrideKey of ["DOTENV_CONFIG_PATH", "OMS_ENV_FILE", "ENV_FILE", "PRISMA_ENV_FILE"]) {
+      const env = { ...VALID_DEV_CONFIG, [overrideKey]: ".env.production" };
+      assert.throws(
+        () => assertLiveSafetyPreflight(env),
+        /Alternate environment file override .* is prohibited/
+      );
+    }
+  });
+
+  await t.test("20. Refuses .env.example placeholder strings and domain-suffix spoofed Supabase URLs", () => {
+    const envPlaceholder = {
+      ...VALID_DEV_CONFIG,
+      SUPABASE_SERVICE_ROLE_KEY: "placeholder-service-role-key",
+    };
+    assert.throws(
+      () => assertLiveSafetyPreflight(envPlaceholder),
+      /uninitialized example placeholder/
+    );
+
+    const envSpoofedHost = {
+      ...VALID_DEV_CONFIG,
+      NEXT_PUBLIC_SUPABASE_URL: `https://${SYNTHETIC_DEV_REF}.supabase.co.evil.com`,
+    };
+    assert.throws(
+      () => assertLiveSafetyPreflight(envSpoofedHost),
+      /Unable to extract Supabase project reference from NEXT_PUBLIC_SUPABASE_URL/
+    );
+
+    const envBadSiteUrl = {
+      ...VALID_DEV_CONFIG,
+      NEXT_PUBLIC_SITE_URL: "not-a-valid-url",
+    };
+    assert.throws(
+      () => assertLiveSafetyPreflight(envBadSiteUrl),
+      /NEXT_PUBLIC_SITE_URL is not a valid URL/
+    );
+
+    const envMaskedProdSiteUrl = {
+      ...VALID_DEV_CONFIG,
+      NEXT_PUBLIC_SITE_URL: "https://dev.production.example.com",
+    };
+    assert.throws(
+      () => assertLiveSafetyPreflight(envMaskedProdSiteUrl),
+      /not recognized as a development\/test host/
+    );
+  });
+
+  await t.test("21. Enforces OMS_EXPECTED_SUPABASE_PROJECT_REF and blocks protected production ref allowlist", () => {
+    const matchingMeta = assertLiveSafetyPreflight(VALID_DEV_CONFIG, {
+      expectedProjectRef: SYNTHETIC_DEV_REF,
+    });
+    assert.strictEqual(matchingMeta.projectRef, SYNTHETIC_DEV_REF);
+
+    assert.throws(
+      () =>
+        assertLiveSafetyPreflight(VALID_DEV_CONFIG, {
+          expectedProjectRef: SYNTHETIC_OTHER_REF,
+        }),
+      /does not match expected development project reference/
+    );
+
+    const envProdMatch = {
+      ...VALID_DEV_CONFIG,
+      PRODUCTION_SUPABASE_PROJECT_REF: SYNTHETIC_DEV_REF,
+    };
+    assert.throws(
+      () => assertLiveSafetyPreflight(envProdMatch),
+      /matches a protected non-development reference in PRODUCTION_SUPABASE_PROJECT_REF/
+    );
+  });
+
+  await t.test("22. Runner defaults to deterministic sequential mode, supports --parallel/--file, and rejects --env-file", () => {
+    const defaultCfg = parseRunnerArgs([], {});
+    assert.strictEqual(defaultCfg.mode, "sequential");
+    assert.strictEqual(defaultCfg.failFast, false);
+    assert.deepStrictEqual(defaultCfg.fileFilters, []);
+
+    const parallelCfg = parseRunnerArgs(["--parallel", "--fail-fast", "--file=batch3-services.test.mjs"], {});
+    assert.strictEqual(parallelCfg.mode, "parallel");
+    assert.strictEqual(parallelCfg.failFast, true);
+    assert.deepStrictEqual(parallelCfg.fileFilters, ["batch3-services.test.mjs"]);
+
+    assert.throws(
+      () => parseRunnerArgs(["--env-file=.env.production"], {}),
+      /Alternate --env\/--env-file overrides are prohibited/
+    );
+
+    const integrationDir = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../integration"
+    );
+    const resolvedAll = resolveIntegrationTestFiles(integrationDir, []);
+    const basenames = resolvedAll.map((p) => path.basename(p));
+    assert.deepStrictEqual(basenames, [
+      "app-flow-verification.test.mjs",
+      "batch2-db-constraints.test.mjs",
+      "batch3-services.test.mjs",
+      "batch4-services.test.mjs",
+      "batch5-services.test.mjs",
+      "batch6-services.test.mjs",
+      "batch7-closure.test.mjs",
+      "live-integration.test.mjs",
+      "phase3-3-batch1-vault.test.mjs",
+      "phase3-3-batch2-worker.test.mjs",
+      "phase3-3-batch3-cron.test.mjs",
+      "phase3-3-batch4-connections.test.mjs",
+      "phase3-3-closure.test.mjs",
+      "phase3-4-batch1-core.test.mjs",
+      "phase3-4-batch2-meesho.test.mjs",
+      "phase3-4-batch3-orders-fulfilment.test.mjs",
+      "phase3-4-batch4-admin.test.mjs",
+      "phase3-5-batch1-db-constraints.test.mjs",
+      "phase3-5-batch2-returns.test.mjs",
+      "phase3-5-batch3-qc-refunds.test.mjs",
+      "phase3-5-batch5-closure.test.mjs",
+      "phase3-6-batch1-db-constraints.test.mjs",
+      "phase3-6-batch2-settlement-import.test.mjs",
+      "phase3-6-batch3-reconciliation.test.mjs",
+    ]);
+
+    const resolvedFiltered = resolveIntegrationTestFiles(integrationDir, ["batch3-services"]);
+    assert.deepStrictEqual(
+      resolvedFiltered.map((p) => path.basename(p)),
+      ["batch3-services.test.mjs"]
+    );
+    const resolvedBatch4Filtered = resolveIntegrationTestFiles(integrationDir, ["batch4-services"]);
+    assert.deepStrictEqual(
+      resolvedBatch4Filtered.map((p) => path.basename(p)),
+      ["batch4-services.test.mjs"]
+    );
+    const resolvedBatch5Filtered = resolveIntegrationTestFiles(integrationDir, ["batch5-services"]);
+    assert.deepStrictEqual(
+      resolvedBatch5Filtered.map((p) => path.basename(p)),
+      ["batch5-services.test.mjs"]
+    );
+    const resolvedBatch6Filtered = resolveIntegrationTestFiles(integrationDir, ["batch6-services"]);
+    assert.deepStrictEqual(
+      resolvedBatch6Filtered.map((p) => path.basename(p)),
+      ["batch6-services.test.mjs"]
+    );
+    const resolvedBatch7Filtered = resolveIntegrationTestFiles(integrationDir, ["batch7-closure"]);
+    assert.deepStrictEqual(
+      resolvedBatch7Filtered.map((p) => path.basename(p)),
+      ["batch7-closure.test.mjs"]
+    );
+  });
+
+  await t.test("23. verifyCanonicalRootEnvIntegrity refuses missing .env, prod .env, and shell allowlist override", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oms-env-guard-"));
+    try {
+      const missingPath = path.join(tmpDir, "missing.env");
+      assert.throws(
+        () => verifyCanonicalRootEnvIntegrity(missingPath, VALID_DEV_CONFIG),
+        /Canonical root \.env file not found/
+      );
+
+      const prodEnvPath = path.join(tmpDir, "prod.env");
+      fs.writeFileSync(
+        prodEnvPath,
+        `NODE_ENV=production\nDEV_SUPABASE_PROJECT_REF=${SYNTHETIC_DEV_REF}\n`,
+        "utf8"
+      );
+      assert.throws(
+        () => verifyCanonicalRootEnvIntegrity(prodEnvPath, VALID_DEV_CONFIG),
+        /Canonical root \.env configures forbidden environment NODE_ENV='production'/
+      );
+
+      const devEnvPath = path.join(tmpDir, "dev.env");
+      fs.writeFileSync(
+        devEnvPath,
+        `DEV_SUPABASE_PROJECT_REF="${SYNTHETIC_DEV_REF}"\n`,
+        "utf8"
+      );
+      assert.doesNotThrow(() => verifyCanonicalRootEnvIntegrity(devEnvPath, VALID_DEV_CONFIG));
+      assert.throws(
+        () =>
+          verifyCanonicalRootEnvIntegrity(devEnvPath, {
+            ...VALID_DEV_CONFIG,
+            DEV_SUPABASE_PROJECT_REF: SYNTHETIC_OTHER_REF,
+          }),
+        /Shell DEV_SUPABASE_PROJECT_REF overrides canonical root \.env/
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

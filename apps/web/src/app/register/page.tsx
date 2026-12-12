@@ -81,13 +81,14 @@ export default function RegisterPage() {
   return (
     <AuthLayout
       title="Create your business workspace"
-      subtitle="Register as Business Owner to manage orders across Amazon, Flipkart, Meesho, and Myntra"
+      subtitle="Register as Business Owner to manage orders across Amazon, Flipkart, and Meesho"
+      maxWidth="lg"
     >
       <form onSubmit={formik.handleSubmit} className="space-y-4" noValidate>
         {serverError && (
-          <div className="rounded-xl border border-destructive/30 bg-rose-50 p-3 text-xs text-destructive flex items-start gap-2.5">
-            <AlertCircle className="size-4 shrink-0 mt-0.5" />
-            <span className="leading-relaxed">{serverError}</span>
+          <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl p-3 flex items-center gap-2">
+            <AlertCircle className="size-4 shrink-0 text-rose-600" />
+            <span className="leading-relaxed font-medium">{serverError}</span>
           </div>
         )}
 
@@ -100,7 +101,7 @@ export default function RegisterPage() {
           helperText="Public display name for your business workspace"
         >
           <div className="relative">
-            <Store className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400 pointer-events-none" />
+            <Store className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
             <Input
               id="businessName"
               name="businessName"
@@ -109,7 +110,7 @@ export default function RegisterPage() {
               onChange={formik.handleChange}
               onBlur={formik.handleBlur}
               disabled={formik.isSubmitting}
-              className="h-10 text-xs pl-9"
+              className="pl-9"
             />
           </div>
         </FormFieldWrapper>
@@ -122,16 +123,16 @@ export default function RegisterPage() {
           error={formik.touched.fullName ? formik.errors.fullName : undefined}
         >
           <div className="relative">
-            <User className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400 pointer-events-none" />
+            <User className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
             <Input
               id="fullName"
               name="fullName"
-              placeholder="e.g., Mohit Patel"
+              placeholder="e.g., Priya Sharma"
               value={formik.values.fullName}
               onChange={formik.handleChange}
               onBlur={formik.handleBlur}
               disabled={formik.isSubmitting}
-              className="h-10 text-xs pl-9"
+              className="pl-9"
             />
           </div>
         </FormFieldWrapper>
@@ -145,17 +146,17 @@ export default function RegisterPage() {
             error={formik.touched.email ? formik.errors.email : undefined}
           >
             <div className="relative">
-              <Mail className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400 pointer-events-none" />
+              <Mail className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
               <Input
                 id="email"
                 name="email"
                 type="email"
-                placeholder="mohit@merchant.com"
+                placeholder="owner@company.com"
                 value={formik.values.email}
                 onChange={formik.handleChange}
                 onBlur={formik.handleBlur}
                 disabled={formik.isSubmitting}
-                className="h-10 text-xs pl-9"
+                className="pl-9"
               />
             </div>
           </FormFieldWrapper>
@@ -167,7 +168,7 @@ export default function RegisterPage() {
             error={formik.touched.mobileNumber ? formik.errors.mobileNumber : undefined}
           >
             <div className="relative">
-              <Phone className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400 pointer-events-none" />
+              <Phone className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
               <Input
                 id="mobileNumber"
                 name="mobileNumber"
@@ -176,7 +177,7 @@ export default function RegisterPage() {
                 onChange={formik.handleChange}
                 onBlur={formik.handleBlur}
                 disabled={formik.isSubmitting}
-                className="h-10 text-xs pl-9 font-mono"
+                className="pl-9 font-mono"
               />
             </div>
           </FormFieldWrapper>
@@ -190,7 +191,7 @@ export default function RegisterPage() {
           error={formik.touched.password ? formik.errors.password : undefined}
         >
           <div className="relative">
-            <Lock className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400 pointer-events-none" />
+            <Lock className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
             <Input
               id="password"
               name="password"
@@ -201,12 +202,12 @@ export default function RegisterPage() {
               onChange={formik.handleChange}
               onBlur={formik.handleBlur}
               disabled={formik.isSubmitting}
-              className="h-10 text-xs pl-9 pr-10"
+              className="pl-9 pr-10"
             />
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none cursor-pointer"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground focus:outline-none cursor-pointer"
               aria-label={showPassword ? "Hide password" : "Show password"}
             >
               {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
@@ -215,19 +216,19 @@ export default function RegisterPage() {
         </FormFieldWrapper>
 
         {/* Password Requirements Badges */}
-        <div className="rounded-xl border border-border/80 bg-slate-50/70 p-3 space-y-1.5">
-          <p className="text-[11px] font-bold text-foreground">Password Security Policy</p>
+        <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-1.5">
+          <p className="text-[11px] font-semibold text-foreground">Password Security Standards</p>
           <div className="grid grid-cols-2 gap-1 text-[10px]">
             {passwordChecks.map((item) => (
               <div
                 key={item.label}
                 className={`flex items-center gap-1.5 ${
-                  item.met ? "text-emerald-700 font-semibold" : "text-muted-foreground"
+                  item.met ? "text-emerald-600 font-medium" : "text-muted-foreground"
                 }`}
               >
                 <div
                   className={`size-3.5 rounded-full flex items-center justify-center ${
-                    item.met ? "bg-emerald-100 text-emerald-700 font-bold" : "bg-slate-200 text-muted-foreground"
+                    item.met ? "bg-emerald-500/10 text-emerald-600 font-bold" : "bg-muted text-muted-foreground"
                   }`}
                 >
                   {item.met ? <Check className="size-2.5 stroke-[3]" /> : "•"}
@@ -246,7 +247,7 @@ export default function RegisterPage() {
           error={formik.touched.confirmPassword ? formik.errors.confirmPassword : undefined}
         >
           <div className="relative">
-            <Lock className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400 pointer-events-none" />
+            <Lock className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
             <Input
               id="confirmPassword"
               name="confirmPassword"
@@ -257,7 +258,7 @@ export default function RegisterPage() {
               onChange={formik.handleChange}
               onBlur={formik.handleBlur}
               disabled={formik.isSubmitting}
-              className="h-10 text-xs pl-9"
+              className="pl-9"
             />
           </div>
         </FormFieldWrapper>
@@ -267,14 +268,14 @@ export default function RegisterPage() {
           <button
             type="button"
             onClick={() => setShowOptionalFields(!showOptionalFields)}
-            className="w-full flex items-center justify-between text-xs text-primary font-bold py-2.5 px-3.5 rounded-xl border border-blue-200/80 bg-blue-50/40 hover:bg-blue-50 transition-colors cursor-pointer"
+            className="w-full flex items-center justify-between text-xs text-primary font-medium py-2 px-3 rounded-md border border-border bg-muted/20 hover:bg-muted/40 transition-colors cursor-pointer"
           >
             <span>Additional Business Information (Optional)</span>
-            {showOptionalFields ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+            {showOptionalFields ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
           </button>
 
           {showOptionalFields && (
-            <div className="mt-3 space-y-3 p-3.5 rounded-2xl border border-border/80 bg-slate-50/60">
+            <div className="mt-3 space-y-3 p-3.5 rounded-lg border border-border bg-muted/10">
               <FormFieldWrapper
                 label="Legal business name"
                 htmlFor="legalName"
@@ -288,7 +289,6 @@ export default function RegisterPage() {
                   value={formik.values.legalName}
                   onChange={formik.handleChange}
                   onBlur={formik.handleBlur}
-                  className="h-9.5 text-xs bg-white"
                 />
               </FormFieldWrapper>
 
@@ -304,9 +304,11 @@ export default function RegisterPage() {
                     name="gstin"
                     placeholder="24AAACA1234A1Z5"
                     value={formik.values.gstin}
-                    onChange={formik.handleChange}
+                    onChange={(e) =>
+                      formik.setFieldValue("gstin", e.target.value.toUpperCase())
+                    }
                     onBlur={formik.handleBlur}
-                    className="h-9.5 text-xs uppercase font-mono bg-white"
+                    className="uppercase font-mono"
                   />
                 </FormFieldWrapper>
 
@@ -318,12 +320,12 @@ export default function RegisterPage() {
                     value={formik.values.state}
                     onValueChange={(val) => formik.setFieldValue("state", val)}
                   >
-                    <SelectTrigger id="state" className="h-9.5 text-xs bg-white">
+                    <SelectTrigger id="state">
                       <SelectValue placeholder="Select state" />
                     </SelectTrigger>
                     <SelectContent className="max-h-56">
                       {INDIAN_STATES.map((st) => (
-                        <SelectItem key={st} value={st} className="text-xs">
+                        <SelectItem key={st} value={st}>
                           {st}
                         </SelectItem>
                       ))}
@@ -344,7 +346,6 @@ export default function RegisterPage() {
                     value={formik.values.city}
                     onChange={formik.handleChange}
                     onBlur={formik.handleBlur}
-                    className="h-9.5 text-xs bg-white"
                   />
                 </FormFieldWrapper>
 
@@ -360,7 +361,7 @@ export default function RegisterPage() {
                     value={formik.values.pincode}
                     onChange={formik.handleChange}
                     onBlur={formik.handleBlur}
-                    className="h-9.5 text-xs font-mono bg-white"
+                    className="font-mono"
                   />
                 </FormFieldWrapper>
               </div>
@@ -376,7 +377,6 @@ export default function RegisterPage() {
                   value={formik.values.address}
                   onChange={formik.handleChange}
                   onBlur={formik.handleBlur}
-                  className="h-9.5 text-xs bg-white"
                 />
               </FormFieldWrapper>
             </div>
@@ -386,7 +386,7 @@ export default function RegisterPage() {
         {/* Submit Button */}
         <Button
           type="submit"
-          className="w-full h-10.5 font-bold cursor-pointer bg-primary hover:bg-[#1E40AF] text-white shadow-md shadow-blue-600/20 text-xs rounded-xl mt-2"
+          className="w-full h-10 font-bold cursor-pointer text-xs mt-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs"
           disabled={formik.isSubmitting}
         >
           {formik.isSubmitting ? (
@@ -400,10 +400,10 @@ export default function RegisterPage() {
         </Button>
 
         {/* Login Link */}
-        <div className="text-center pt-2 border-t border-border/80">
-          <p className="text-xs text-muted-foreground">
+        <div className="text-center pt-3 border-t border-slate-100">
+          <p className="text-xs text-slate-500">
             Already have an active account?{" "}
-            <Link href="/login" className="text-primary font-bold hover:underline">
+            <Link href="/login" className="text-indigo-600 font-bold hover:text-indigo-700">
               Sign in
             </Link>
           </p>

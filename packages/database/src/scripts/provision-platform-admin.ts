@@ -54,7 +54,32 @@ async function provisionPlatformAdmin() {
 
   console.log(`🔐 Initiating Platform Admin provisioning for: ${adminEmail}`);
 
-  // 1. Initialize Supabase Admin Client using privileged service role
+  // 1. Pre-check OMS PostgreSQL FIRST before touching Supabase Auth to avoid leaving
+  //    existing Business Owners with corrupted Auth passwords or role metadata if aborted.
+  let existingEmailUser: { role: string; workspace: { id: string } | null } | null = null;
+  try {
+    existingEmailUser = await prisma.user.findFirst({
+      where: { email: adminEmail },
+      select: {
+        role: true,
+        workspace: { select: { id: true } },
+      },
+    });
+  } catch (precheckErr) {
+    console.error("❌ Database pre-check failed:", precheckErr);
+    await prisma.$disconnect();
+    process.exit(1);
+  }
+
+  if (existingEmailUser && (existingEmailUser.role === "BUSINESS_OWNER" || existingEmailUser.workspace !== null)) {
+    console.error(`❌ Security Violation: User "${adminEmail}" is an existing BUSINESS_OWNER with a workspace (ID: ${existingEmailUser.workspace?.id}).`);
+    console.error("   Promoting an existing Business Owner or workspace owner to Platform Admin is strictly forbidden.");
+    console.error("   Platform Admin accounts cannot own a workspace or be converted from existing tenant accounts.");
+    await prisma.$disconnect();
+    process.exit(1);
+  }
+
+  // 2. Initialize Supabase Admin Client using privileged service role
   const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
     auth: {
       autoRefreshToken: false,
@@ -62,22 +87,52 @@ async function provisionPlatformAdmin() {
     },
   });
 
-  // 2. Identify or create the Supabase Auth user
+  // 3. Identify existing Supabase Auth identity without mutating it first, then verify DB constraints
   let authUserId: string | null = null;
 
   try {
-    const { data: usersData, error: listError } = await supabaseAdmin.auth.admin.listUsers();
-    if (listError) {
-      console.warn("⚠️ Could not list users, attempting direct lookup or creation:", listError.message);
-    }
+    let existingAuthUser: { id: string; email?: string | null } | undefined;
+    let page = 1;
+    const perPage = 1000;
 
-    const existingAuthUser = usersData?.users?.find((u) => u.email?.toLowerCase() === adminEmail);
+    while (true) {
+      const { data: usersData, error: listError } = await supabaseAdmin.auth.admin.listUsers({
+        page,
+        perPage,
+      });
+      if (listError) {
+        console.warn("⚠️ Could not list users, attempting direct creation:", listError.message);
+        break;
+      }
+
+      const batch = usersData?.users ?? [];
+      existingAuthUser = batch.find((u) => u.email?.toLowerCase() === adminEmail);
+      if (existingAuthUser || batch.length < perPage) {
+        break;
+      }
+      page += 1;
+    }
 
     if (existingAuthUser) {
       authUserId = existingAuthUser.id;
       console.log(`ℹ️ Existing Supabase Auth identity located: ${authUserId}`);
 
-      // Update password and metadata
+      // Verify DB ownership by authUserId too BEFORE calling updateUserById
+      const existingByAuthId = await prisma.user.findFirst({
+        where: {
+          OR: [{ authUserId }, { email: adminEmail }],
+        },
+        include: { workspace: true },
+      });
+
+      if (existingByAuthId && (existingByAuthId.role === "BUSINESS_OWNER" || existingByAuthId.workspace !== null)) {
+        console.error(`❌ Security Violation: Linked auth account "${authUserId}" belongs to a BUSINESS_OWNER or workspace owner (Workspace ID: ${existingByAuthId.workspace?.id}).`);
+        console.error("   Aborting BEFORE modifying Supabase Auth credentials or metadata.");
+        await prisma.$disconnect();
+        process.exit(1);
+      }
+
+      // Safe to update password and metadata
       const { error: updateError } = await supabaseAdmin.auth.admin.updateUserById(authUserId, {
         password: adminPassword,
         email_confirm: true,
@@ -110,31 +165,12 @@ async function provisionPlatformAdmin() {
     }
   } catch (authErr) {
     console.error("❌ Supabase Auth provisioning failed:", authErr);
+    await prisma.$disconnect();
     process.exit(1);
   }
 
-  // 3. Check for existing OMS user and protect against accidental promotion of Business Owners
+  // 4. Safe upsert: Update existing PLATFORM_ADMIN or create new PLATFORM_ADMIN (no workspace)
   try {
-    const existingDbUser = await prisma.user.findFirst({
-      where: {
-        OR: [
-          ...(authUserId ? [{ authUserId }] : []),
-          { email: adminEmail },
-        ],
-      },
-      include: { workspace: true },
-    });
-
-    if (existingDbUser) {
-      if (existingDbUser.role === "BUSINESS_OWNER" || existingDbUser.workspace !== null) {
-        console.error(`❌ Security Violation: User "${adminEmail}" is an existing BUSINESS_OWNER with a workspace (ID: ${existingDbUser.workspace?.id}).`);
-        console.error("   Promoting an existing Business Owner or workspace owner to Platform Admin is strictly forbidden.");
-        console.error("   Platform Admin accounts cannot own a workspace or be converted from existing tenant accounts.");
-        process.exit(1);
-      }
-    }
-
-    // 4. Safe upsert: Update existing PLATFORM_ADMIN or create new PLATFORM_ADMIN (no workspace)
     const user = await prisma.user.upsert({
       where: { authUserId: authUserId! },
       update: {

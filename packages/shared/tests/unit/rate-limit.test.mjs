@@ -20,7 +20,7 @@ import {
   cleanupExpiredRateLimits,
   getLastCleanupExecutionMs,
   setLastCleanupExecutionMs,
-} from "../../../database/src/rate-limit-core.mjs";
+} from "../../../database/dist/index.js";
 
 /**
  * ==============================================================================
@@ -743,4 +743,102 @@ test("[Mocked Prisma] 31. Database Cleanup: NEVER deletes records with active or
   const result = await cleanupExpiredRateLimits(24 * 60 * 60 * 1000, db);
   assert.strictEqual(result.count, 0, "Active cooldown must NOT be pruned");
   assert.strictEqual(store.has("active_cooldown_record"), true, "Record with active cooldown must remain preserved");
+});
+
+test("[Pure Logic] 32. IPv4/IPv6 Validation: Accepts compressed IPv6 and rejects hostnames or malformed IPv6", () => {
+  assert.strictEqual(isValidIp("127.0.0.1"), true);
+  assert.strictEqual(isValidIp("::1"), true);
+  assert.strictEqual(isValidIp("2001:db8::1:2:3"), true);
+  assert.strictEqual(isValidIp("2001:db8:85a3::8a2e:370:7334"), true);
+  assert.strictEqual(isValidIp("localhost"), false);
+  assert.strictEqual(isValidIp("1234:"), false);
+  assert.strictEqual(isValidIp("999.999.999.999"), false);
+  assert.strictEqual(isValidIp(""), false);
+});
+
+test("[Mocked Prisma] 33. Expired Unblocked Window: checkRateLimit restores full remainingAttempts and ORM resets cooldownCount at exact boundary", async () => {
+  const db = createMockPrismaClient({ enableRaw: false });
+  const store = db._getStore();
+  const email = "window-expiry@example.com";
+  const clientIp = "203.0.113.55";
+
+  const emailHash = computeKeyedHash(`account:${normalizeEmail(email)}`, TEST_SECRET);
+  const ipHash = computeKeyedHash(`ip:${clientIp}`, TEST_SECRET);
+  const accountIpKey = computeBucketKey("ACCOUNT_IP", `${emailHash}:${ipHash}`, TEST_SECRET);
+
+  // Seed bucket that previously escalated cooldownCount=2 and is now unblocked & past window expiry
+  const exactExpiredStart = new Date(Date.now() - RATE_LIMIT_CONFIG.ACCOUNT_IP.WINDOW_MS);
+  store.set(accountIpKey, {
+    id: "seed-1",
+    bucketKey: accountIpKey,
+    bucketType: "ACCOUNT_IP",
+    attempts: 4,
+    windowStartTime: exactExpiredStart,
+    blockedUntil: new Date(Date.now() - 1000),
+    cooldownCount: 2,
+    lastAttemptAt: exactExpiredStart,
+  });
+
+  const preCheck = await checkRateLimit({
+    email,
+    clientIp,
+    type: "LOGIN",
+    prismaClient: db,
+    secret: TEST_SECRET,
+  });
+  assert.strictEqual(preCheck.allowed, true);
+  assert.strictEqual(
+    preCheck.remainingAttempts,
+    RATE_LIMIT_CONFIG.ACCOUNT_IP.MAX_ATTEMPTS,
+    "Expired window must not report stale remainingAttempts"
+  );
+
+  // Recording next failure at >= WINDOW_MS must reset attempts=1 and cooldownCount=0
+  const recorded = await recordFailedAttempt({
+    email,
+    clientIp,
+    type: "LOGIN",
+    prismaClient: db,
+    secret: TEST_SECRET,
+  });
+  assert.strictEqual(recorded.attempts, 1);
+  assert.strictEqual(recorded.cooldownCount, 0);
+  assert.strictEqual(recorded.blocked, false);
+});
+
+test("[Mocked Prisma] 34. Registration and Password-Change Throttling: Enforces IP/account cooldowns cleanly", async () => {
+  const db = createMockPrismaClient({ enableRaw: true });
+  const clientIp = "198.51.100.123";
+
+  for (let i = 0; i < RATE_LIMIT_CONFIG.REGISTER_IP.MAX_ATTEMPTS; i++) {
+    await recordFailedAttempt({ clientIp, type: "REGISTER", prismaClient: db, secret: TEST_SECRET });
+  }
+  const registerCheck = await checkRateLimit({
+    clientIp,
+    type: "REGISTER",
+    prismaClient: db,
+    secret: TEST_SECRET,
+  });
+  assert.strictEqual(registerCheck.allowed, false);
+  assert.strictEqual(registerCheck.reason, "REGISTER_IP_COOLDOWN");
+
+  const email = "owner-pw@example.com";
+  for (let i = 0; i < RATE_LIMIT_CONFIG.PASSWORD_CHANGE_ACCOUNT_IP.MAX_ATTEMPTS; i++) {
+    await recordFailedAttempt({
+      email,
+      clientIp,
+      type: "PASSWORD_CHANGE",
+      prismaClient: db,
+      secret: TEST_SECRET,
+    });
+  }
+  const pwCheck = await checkRateLimit({
+    email,
+    clientIp,
+    type: "PASSWORD_CHANGE",
+    prismaClient: db,
+    secret: TEST_SECRET,
+  });
+  assert.strictEqual(pwCheck.allowed, false);
+  assert.strictEqual(pwCheck.reason, "PASSWORD_CHANGE_COOLDOWN");
 });
