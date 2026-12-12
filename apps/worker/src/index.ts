@@ -1,4 +1,4 @@
-import { prisma, syncAmazonOrdersForAccount } from "@oms/database";
+import { prisma, scheduleAmazonEasyShipShipment, syncAmazonOrdersForAccount } from "@oms/database";
 import { loadWorkerConfig } from "./config";
 import { createWorkerExecutionContext } from "./context";
 import { startWorkerHealthServer, type WorkerHealthServer } from "./health";
@@ -48,6 +48,43 @@ async function main() {
           marketplaceAccountId: job.marketplaceAccountId,
           signal,
         }),
+    },
+    shipmentSyncExecutor: async ({ job, tenantContext, signal }) => {
+      if (!job.idempotencyKey) {
+        throw new Error("SHIPMENT_SYNC Easy Ship job requires idempotencyKey.");
+      }
+      const schedule = await prisma.amazonEasyShipSchedule.findUnique({
+        where: {
+          workspaceId_idempotencyKey: {
+            workspaceId: tenantContext.workspaceId,
+            idempotencyKey: job.idempotencyKey,
+          },
+        },
+        include: { shipment: true },
+      });
+      if (!schedule || !schedule.shipment) {
+        throw new Error(`No AmazonEasyShipSchedule found for job ${job.id}.`);
+      }
+      return scheduleAmazonEasyShipShipment(
+        tenantContext,
+        {
+          orderId: schedule.orderId,
+          shipmentId: schedule.shipmentId,
+          marketplaceAccountId: schedule.marketplaceAccountId,
+          lengthCm: Number(schedule.shipment.lengthCm ?? 0),
+          widthCm: Number(schedule.shipment.widthCm ?? 0),
+          heightCm: Number(schedule.shipment.heightCm ?? 0),
+          weightGrams: Math.round(Number(schedule.shipment.weightKg ?? 0) * 1000),
+          selectedSlot: { slotId: schedule.slotId },
+          idempotencyKey: schedule.idempotencyKey,
+          leaseOwner: config.workerId,
+        },
+        {
+          clientId: process.env.AMAZON_LWA_CLIENT_ID,
+          clientSecret: process.env.AMAZON_LWA_CLIENT_SECRET,
+        }
+      );
+      void signal;
     },
     onDbDisconnect: async () => {
       if (healthServer) {

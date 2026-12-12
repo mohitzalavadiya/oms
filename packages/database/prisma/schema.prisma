@@ -294,6 +294,7 @@ model MarketplaceAccount {
   listings               MarketplaceListing[]
   orders                 Order[]
   syncJobs               MarketplaceSyncJob[]
+  easyShipSchedules      AmazonEasyShipSchedule[]
   webhookEvents          WebhookEvent[]
   returnRequests             ReturnRequest[]
   refundTransactions         RefundTransaction[]
@@ -609,6 +610,7 @@ model Order {
   items                OrderItem[]
   inventoryShortages   InventoryShortage[]
   shipments            Shipment[]
+  easyShipSchedules    AmazonEasyShipSchedule[]
   returnRequests              ReturnRequest[]
   refundTransactions          RefundTransaction[]
   financialTransactions       FinancialTransaction[]
@@ -694,6 +696,7 @@ model Shipment {
 
   items              ShipmentItem[]
   dispatchItems      ShipmentDispatchItem[]
+  easyShipSchedule   AmazonEasyShipSchedule?
 
   createdAt          DateTime               @default(now())
   updatedAt          DateTime               @updatedAt
@@ -1563,4 +1566,92 @@ model ReconciliationDiscrepancy {
   @@index([workspaceId, marketplaceAccountId, status, category])
   @@index([workspaceId, settlementBatchId])
   @@index([workspaceId, orderId])
+}
+
+enum EasyShipScheduleState {
+  CLAIMED
+  REQUEST_IN_PROGRESS
+  SUCCEEDED
+  FAILED_RETRYABLE
+  FAILED_PERMANENT
+  RECONCILIATION_REQUIRED
+  MANUAL_REVIEW_REQUIRED
+}
+
+model AmazonEasyShipSchedule {
+  id                   String                @id @default(cuid())
+  workspaceId          String
+  shipmentId           String
+  shipment             Shipment              @relation(fields: [workspaceId, shipmentId], references: [workspaceId, id], onDelete: Restrict)
+  orderId              String
+  order                Order                 @relation(fields: [workspaceId, orderId], references: [workspaceId, id], onDelete: Restrict)
+  marketplaceAccountId String
+  marketplaceAccount   MarketplaceAccount    @relation(fields: [workspaceId, marketplaceAccountId], references: [workspaceId, id], onDelete: Restrict)
+  idempotencyKey       String
+  requestFingerprint   String
+  state                EasyShipScheduleState @default(CLAIMED)
+  attemptVersion       Int                   @default(1)
+  leaseOwner           String?
+  leaseExpiresAt       DateTime?
+  mayHaveReachedAmazon Boolean               @default(false)
+  amazonOrderId        String
+  scheduledPackageId   String?
+  slotId               String
+  lastErrorCode        String?
+  lastErrorMessage     String?
+  reconcileAttemptCount Int                  @default(0)
+  nextReconcileAt      DateTime?
+  lastReconcileAt      DateTime?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@unique([workspaceId, shipmentId])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, state, leaseExpiresAt])
+  documents            AmazonEasyShipDocument[]
+}
+
+enum EasyShipDocumentState {
+  CLAIMED
+  FEED_DOCUMENT_CREATED
+  FEED_UPLOADED
+  FEED_SUBMITTED
+  FEED_PROCESSING
+  DOCUMENT_AVAILABLE
+  FAILED_RETRYABLE
+  FAILED_PERMANENT
+  MANUAL_REVIEW_REQUIRED
+  EXPIRED_DELETED
+}
+
+model AmazonEasyShipDocument {
+  id                   String                @id @default(cuid())
+  workspaceId          String
+  scheduleId           String
+  schedule             AmazonEasyShipSchedule @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
+  marketplaceAccountId String
+  documentType         String
+  idempotencyKey       String
+  requestFingerprint   String
+  state                EasyShipDocumentState @default(CLAIMED)
+  attemptVersion       Int                   @default(1)
+  leaseOwner           String?
+  leaseExpiresAt       DateTime?
+  amazonFeedDocumentId String?
+  amazonFeedId         String?
+  resultFeedDocumentId String?
+  storageBucket        String?
+  storagePath          String?
+  pollAttemptCount     Int                   @default(0)
+  nextPollAt           DateTime?
+  expiresAt            DateTime?
+  deletedAt            DateTime?
+  lastErrorCode        String?
+  lastErrorMessage     String?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@unique([workspaceId, scheduleId, documentType])
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, state, expiresAt])
 }

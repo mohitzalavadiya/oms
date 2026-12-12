@@ -61,6 +61,7 @@ export interface DispatcherDependencies {
   readonly httpTimeoutMs: number;
   readonly tokenRefreshExecutors?: TokenRefreshExecutorRegistry;
   readonly orderSyncExecutors?: OrderSyncExecutorRegistry;
+  readonly shipmentSyncExecutor?: OrderSyncExecutor;
   readonly lookupAccountChannel?: (
     marketplaceAccountId: string,
     workspaceId: string
@@ -447,6 +448,16 @@ export async function dispatchClaimedSyncJob(
   try {
     if (job.jobType === "ORDER_SYNC" && orderSyncExecutor) {
       const payload = await orderSyncExecutor({
+        job,
+        tenantContext,
+        signal: abortController.signal,
+      });
+      executionResult = { payload };
+    } else if (job.jobType === "SHIPMENT_SYNC") {
+      if (!deps.shipmentSyncExecutor) {
+        throw new Error("SHIPMENT_SYNC executor is not configured.");
+      }
+      const payload = await deps.shipmentSyncExecutor({
         job,
         tenantContext,
         signal: abortController.signal,

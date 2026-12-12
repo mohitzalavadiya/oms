@@ -327,3 +327,49 @@ export * from "./reconciliation.service";
 export * from "./amazon-oauth.service";
 export * from "./amazon-orders.service";
 export * from "./amazon-reporting.service";
+
+export {
+  AMAZON_INDIA_MARKETPLACE_ID,
+  AMAZON_EU_SP_API_ENDPOINT,
+  AmazonEasyShipApiError,
+  computeEasyShipRequestFingerprint,
+  validateEasyShipMarketplaceId,
+  validateEasyShipPackageInput,
+  listHandoverSlots,
+  createScheduledPackage,
+  getScheduledPackage,
+  updateScheduledPackages,
+  scheduleAmazonEasyShipShipment,
+  type EasyShipHandoverMethod,
+  type EasyShipDimensionsCm,
+  type EasyShipWeightGrams,
+  type EasyShipTimeSlot,
+  type EasyShipPackageItemInput,
+  type EasyShipScheduledPackageResponse,
+  type EasyShipApiCallOptions,
+} from "./amazon-easy-ship.service";
+
+export {
+  EASY_SHIP_FEED_TYPE,
+  EASY_SHIP_DOCUMENT_RETENTION_MS,
+  EASY_SHIP_MAX_FEED_POLL_ATTEMPTS,
+  EASY_SHIP_MAX_DOCUMENT_BYTES,
+  computeEasyShipDocumentFingerprint,
+  buildEasyShipDocumentsFeedXml,
+  createFeedDocument,
+  uploadFeedDocumentContent,
+  createEasyShipDocumentsFeed,
+  getFeedStatus,
+  getFeedDocument,
+  gunzipIfNeeded,
+  downloadFeedDocumentBytes,
+  requestEasyShipDocuments,
+  pollEasyShipDocumentFeed,
+  streamEasyShipDocumentForSeller,
+  cleanupExpiredEasyShipDocuments,
+  type EasyShipDocumentType,
+  type CreateFeedDocumentResponse,
+  type CreateFeedResponse,
+  type GetFeedResponse,
+  type GetFeedDocumentResponse,
+} from "./amazon-easy-ship-documents.service";
