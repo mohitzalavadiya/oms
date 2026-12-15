@@ -5,8 +5,8 @@
 ---
 
 ### 1. Business & Developer Structure
-- **Entity / Operator Type:** Independent solo software developer and sole operator (India) building SelloOMS (`app.sellooms.com`), a multi-tenant Order Management System SaaS for independent Indian Amazon sellers. SelloOMS has no employees, contractors, or third-party sub-processors accessing Amazon Information.
-- **Incident Management Point of Contact:** `[OWNER_FULL_NAME]`, `[OWNER_SECURITY_EMAIL]`, `[OWNER_PHONE]`.
+- **Entity / Operator Type:** Independent solo software developer and sole operator (Mohit Zalavadiya, India) building SelloOMS (`app.sellooms.in`), a multi-tenant Order Management System SaaS for independent Indian Amazon sellers. SelloOMS has no employees, contractors, or third-party sub-processors accessing Amazon Information.
+- **Incident Management Point of Contact:** Mohit Zalavadiya, `[OWNER_SECURITY_EMAIL]`, `[OWNER_PHONE]`.
 
 ### 2. Use Case & SP-API Scope
 - **Fulfillment Scope:** Amazon India (`A21TJRUUN4KGV`, EU SP-API endpoint `https://sellingpartnerapi-eu.amazon.com`) **Amazon Easy Ship only** (FBA, Self-Ship, Seller Flex, and Drop-off are excluded).
@@ -33,6 +33,6 @@
 - **[REQUIRES OWNER ACTION BEFORE SUBMITTING]:** Confirm Vercel Firewall/WAF + Log Drain (or edge monitoring), Supabase Network Restrictions / PITR backups, and `120000`/`150000` RLS migrations are active and evidenced before submitting.
 
 ### 6. Incident Response & 24-Hour Amazon Notification
-- **Incident Response Plan:** Maintained by the sole operator (`[OWNER_FULL_NAME]`), reviewed every **6 months** and after significant infrastructure/application changes, covering database breach, unauthorized access, credential compromise, and data leakage (detection, containment, eradication, recovery, evidence preservation/chain of custody, lessons learned).
+- **Incident Response Plan:** Maintained by the sole operator (Mohit Zalavadiya), reviewed every **6 months** and after significant infrastructure/application changes, covering database breach, unauthorized access, credential compromise, and data leakage (detection, containment, eradication, recovery, evidence preservation/chain of custody, lessons learned).
 - **24-Hour Notification to `security@amazon.com`:** `SecurityIncident` tracks `detectedAt` (`Asia/Kolkata`) and `amazonNotifyDeadlineAt = detectedAt + 24 hours`. Scheduled cron (`/api/cron/cleanup-rate-limits`) dispatches immediate operator alerts and an **independent 20-hour urgent reminder** via Resend HTTPS API with up to 5 durable retries and `DEAD_LETTER` manual fallback. Notifications to `security@amazon.com` record `amazonNotifiedAt` and provider `messageId` evidence only upon confirmed delivery.
 - **[REQUIRES OWNER ACTION BEFORE SUBMITTING]:** Confirm Resend sender-domain SPF/DKIM/DMARC verification, one controlled-inbox delivery test, and one logged tabletop walkthrough before submitting.

@@ -7,6 +7,31 @@ import {
   INACTIVITY_COOKIE_NAME,
   INACTIVITY_COOKIE_OPTIONS,
 } from "@/lib/auth/inactivity";
+import { resolveAuthenticatedAuthPageRedirectTarget } from "@/lib/auth/proxy-handler";
+import {
+  AMAZON_BROWSER_BIND_COOKIE_NAME,
+  AMAZON_PENDING_AUTH_COOKIE_NAME,
+  AMAZON_PENDING_AUTH_TTL_SECONDS,
+  generatePendingBrowserBinding,
+  sealPendingAmazonAuthCookie,
+  validateAmazonLoginUriParams,
+} from "@/lib/integrations/amazon-login-uri";
+
+function isAmazonOAuthReferrerPath(pathname: string): boolean {
+  return (
+    pathname === "/login" ||
+    pathname.startsWith("/integrations") ||
+    pathname.startsWith("/settings/account") ||
+    pathname.startsWith("/api/integrations/amazon")
+  );
+}
+
+function applyOAuthReferrerPolicy(pathname: string, response: NextResponse): NextResponse {
+  if (isAmazonOAuthReferrerPath(pathname)) {
+    response.headers.set("Referrer-Policy", "no-referrer");
+  }
+  return response;
+}
 
 interface ProxyCookieToSet {
   name: string;
@@ -133,14 +158,96 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(redirectUrl);
   }
 
-  // If user is already authenticated and visits login/registration pages
-  if (user && isAuthPage) {
-    const redirectUrl = request.nextUrl.clone();
-    redirectUrl.pathname = "/";
-    return NextResponse.redirect(redirectUrl);
+  let pendingAmazonCookieToken: string | null = null;
+  let pendingBrowserBindSecret: string | null = null;
+  if (pathname === "/login") {
+    const amazonValidation = validateAmazonLoginUriParams(request.nextUrl.searchParams);
+    if (amazonValidation.isAmazonFlow) {
+      if (!amazonValidation.valid) {
+        const errUrl = request.nextUrl.clone();
+        errUrl.pathname = "/login";
+        errUrl.search = "";
+        errUrl.searchParams.set("error", amazonValidation.errorCode);
+        const errRes = NextResponse.redirect(errUrl);
+        errRes.cookies.delete(AMAZON_PENDING_AUTH_COOKIE_NAME);
+        errRes.cookies.delete(AMAZON_BROWSER_BIND_COOKIE_NAME);
+        return applyOAuthReferrerPolicy(pathname, errRes);
+      }
+      try {
+        const binding = generatePendingBrowserBinding();
+        pendingBrowserBindSecret = binding.browserBindingSecret;
+        pendingAmazonCookieToken = sealPendingAmazonAuthCookie({
+          ...amazonValidation.params,
+          browserBindingHash: binding.browserBindingHash,
+          ...(user?.id ? { initiatingActorId: user.id } : {}),
+        });
+      } catch {
+        const errUrl = request.nextUrl.clone();
+        errUrl.pathname = "/login";
+        errUrl.search = "";
+        errUrl.searchParams.set("error", "amazon_oauth_unavailable");
+        const errRes = NextResponse.redirect(errUrl);
+        errRes.cookies.delete(AMAZON_PENDING_AUTH_COOKIE_NAME);
+        errRes.cookies.delete(AMAZON_BROWSER_BIND_COOKIE_NAME);
+        return applyOAuthReferrerPolicy(pathname, errRes);
+      }
+    }
   }
 
-  return supabaseResponse;
+  const attachPendingCookie = (res: NextResponse): NextResponse => {
+    if (pendingAmazonCookieToken && pendingBrowserBindSecret) {
+      const cookieOpts = {
+        httpOnly: true,
+        sameSite: "lax" as const,
+        secure: process.env.NODE_ENV === "production",
+        path: "/",
+        maxAge: AMAZON_PENDING_AUTH_TTL_SECONDS,
+      };
+      res.cookies.set(AMAZON_PENDING_AUTH_COOKIE_NAME, pendingAmazonCookieToken, cookieOpts);
+      res.cookies.set(AMAZON_BROWSER_BIND_COOKIE_NAME, pendingBrowserBindSecret, cookieOpts);
+    }
+    return res;
+  };
+
+  // If user is already authenticated and visits login/registration pages
+  if (user && isAuthPage) {
+    const destination = await resolveAuthenticatedAuthPageRedirectTarget(
+      user.id,
+      request.nextUrl.searchParams.get("redirectTo")
+    );
+    if (pendingAmazonCookieToken) {
+      const continueUrl = request.nextUrl.clone();
+      if (destination && destination.startsWith("/settings/account")) {
+        const parsedTarget = new URL(destination, request.nextUrl.origin);
+        continueUrl.pathname = parsedTarget.pathname;
+        continueUrl.search = parsedTarget.search;
+        continueUrl.searchParams.set("next", "/api/integrations/amazon/login-uri/continue");
+      } else {
+        continueUrl.pathname = "/api/integrations/amazon/login-uri/continue";
+        continueUrl.search = "";
+      }
+      return applyOAuthReferrerPolicy(
+        pathname,
+        attachPendingCookie(NextResponse.redirect(continueUrl))
+      );
+    }
+    if (destination) {
+      const parsedTarget = new URL(destination, request.nextUrl.origin);
+      const redirectUrl = request.nextUrl.clone();
+      redirectUrl.pathname = parsedTarget.pathname;
+      redirectUrl.search = parsedTarget.search;
+      return applyOAuthReferrerPolicy(pathname, NextResponse.redirect(redirectUrl));
+    }
+    return applyOAuthReferrerPolicy(
+      request.nextUrl.pathname,
+      attachPendingCookie(supabaseResponse)
+    );
+  }
+
+  return applyOAuthReferrerPolicy(
+    request.nextUrl.pathname,
+    attachPendingCookie(supabaseResponse)
+  );
 }
 
 export const config = {

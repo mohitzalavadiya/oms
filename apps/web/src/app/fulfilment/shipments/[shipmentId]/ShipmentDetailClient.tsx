@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { AmazonEasyShipPanel } from "@/components/fulfilment/AmazonEasyShipPanel";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -55,7 +56,17 @@ export default function ShipmentDetailClient({
   order,
   custody,
   deliveryLogs,
-}: ShipmentDetailClientProps) {
+  easyShip,
+}: ShipmentDetailClientProps & {
+  easyShip?: {
+    isEligible: boolean;
+    scheduleId?: string | null;
+    scheduleState?: string | null;
+    externalShipmentId?: string | null;
+    documentId?: string | null;
+    documentState?: string | null;
+  } | null;
+}) {
   const router = useRouter();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -668,6 +679,18 @@ export default function ShipmentDetailClient({
             )}
           </CardContent>
         </Card>
+
+        {easyShip?.isEligible === true && (
+          <AmazonEasyShipPanel
+            orderId={order.id}
+            shipmentId={shipment.id}
+            scheduleId={easyShip.scheduleId}
+            scheduleState={easyShip.scheduleState}
+            externalShipmentId={easyShip.externalShipmentId}
+            documentId={easyShip.documentId}
+            documentState={easyShip.documentState}
+          />
+        )}
       </ContentContainer>
     </AppShell>
   );

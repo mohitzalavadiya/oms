@@ -2,7 +2,7 @@
 
 **Date:** `[SUBMISSION_DATE]`  
 **To:** Amazon Selling Partner API Developer Review Team  
-**From:** `[OWNER_FULL_NAME]`, Independent Developer & Operator — SelloOMS (`app.sellooms.com`)  
+**From:** Mohit Zalavadiya, Independent Developer & Operator — SelloOMS (`app.sellooms.in`)  
 **Subject:** SP-API Developer Profile Resubmission — Security Remediation Summary (Following December 12, 2026 Rejection)
 
 Dear Amazon SP-API Review Team,
@@ -26,5 +26,5 @@ Since the December 12, 2026 review, we have completed and verified the following
 All security controls are documented in our attached Evidence Index (`26_AMAZON_EVIDENCE_INDEX.md`). We appreciate your reconsideration of the SelloOMS Developer Profile.
 
 Sincerely,  
-`[OWNER_FULL_NAME]`  
+Mohit Zalavadiya  
 `[OWNER_SECURITY_EMAIL]` | `[OWNER_PHONE]`

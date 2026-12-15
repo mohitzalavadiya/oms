@@ -8,6 +8,7 @@ import {
   AMAZON_EU_SP_API_ENDPOINT,
   AMAZON_INDIA_MARKETPLACE_ID,
   AMAZON_LWA_TOKEN_URL,
+  classifyAmazonLwaErrorResponse,
   type FetchLike,
 } from "./amazon-oauth.service";
 import {
@@ -75,6 +76,7 @@ export interface AmazonOrderV2026 {
   amazonOrderId?: string;
   createdTime?: string;
   lastUpdatedTime?: string;
+  programs?: string[];
   fulfillment?: {
     fulfillmentStatus?: string;
     fulfillmentChannel?: string;
@@ -126,33 +128,57 @@ export async function fetchAmazonLwaAccessToken(
   signal?: AbortSignal
 ): Promise<string> {
   const { clientId, clientSecret } = getAmazonLwaClientCredentials();
-  const res = await fetchFn(AMAZON_LWA_TOKEN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-      client_id: clientId,
-      client_secret: clientSecret,
-    }).toString(),
-    signal,
-  });
-
-  if (!res.ok) {
-    if (res.status === 400 || res.status === 401) {
+  let res: Awaited<ReturnType<FetchLike>>;
+  try {
+    res = await fetchFn(AMAZON_LWA_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        client_id: clientId,
+        client_secret: clientSecret,
+      }).toString(),
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted) {
       throw new DomainConflictError(
-        "Amazon LWA refresh token was rejected or revoked; re-authorization required",
-        "REAUTH_REQUIRED"
+        "Amazon LWA token exchange aborted due to lease loss or shutdown",
+        "SYNC_JOB_LEASE_LOST"
       );
     }
     throw new RetryableAmazonSyncError(
-      `Amazon LWA token refresh failed with status ${res.status}`,
-      "AMAZON_LWA_REFRESH_FAILED"
+      `Amazon LWA network failure: ${err instanceof Error ? err.message : "Request failed"}`,
+      "AMAZON_LWA_NETWORK_ERROR"
     );
   }
 
-  const json = (await res.json()) as { access_token?: string };
-  if (!json.access_token || typeof json.access_token !== "string") {
+  if (!res.ok) {
+    const classified = await classifyAmazonLwaErrorResponse(res);
+    if (classified.kind === "REAUTH_REQUIRED") {
+      throw new DomainConflictError(classified.message, "REAUTH_REQUIRED");
+    }
+    if (classified.kind === "RETRYABLE") {
+      throw new RetryableAmazonSyncError(
+        classified.message,
+        classified.reason,
+        classified.retryAfterMs
+      );
+    }
+    throw new PermanentAmazonSyncError(classified.message, classified.code);
+  }
+
+  let json: { access_token?: unknown };
+  try {
+    json = (await res.json()) as { access_token?: unknown };
+  } catch {
+    throw new RetryableAmazonSyncError(
+      "Amazon LWA token response contained invalid JSON",
+      "AMAZON_LWA_INVALID_RESPONSE"
+    );
+  }
+  if (!json?.access_token || typeof json.access_token !== "string") {
     throw new RetryableAmazonSyncError(
       "Amazon LWA token response did not include access_token",
       "AMAZON_LWA_MISSING_ACCESS_TOKEN"
@@ -310,6 +336,152 @@ function extractBreakdownAmount(
     (b) => (b.type ?? "").trim().toUpperCase() === type
   );
   return entry?.subtotal ?? entry?.amount;
+}
+
+export const AMAZON_EASY_SHIP_PROGRAM = "AMAZON_EASY_SHIP";
+
+export interface ResolvedAmazonEasyShipEligibility {
+  hasPrograms: boolean;
+  amazonPrograms: string[];
+  isEasyShipEligible: boolean;
+  externalUpdatedAt: Date | null;
+}
+
+/**
+ * Resolves Easy Ship eligibility strictly from Amazon order-level `programs[]`.
+ * Never infers eligibility from fulfillmentChannel, orderStatus, or shipping service.
+ */
+export function resolveAmazonEasyShipEligibility(
+  order: Pick<AmazonOrderV2026, "programs" | "lastUpdatedTime">
+): ResolvedAmazonEasyShipEligibility {
+  const rawUpdated = typeof order.lastUpdatedTime === "string" ? order.lastUpdatedTime.trim() : "";
+  const parsedUpdated = rawUpdated ? new Date(rawUpdated) : null;
+  const externalUpdatedAt =
+    parsedUpdated && !Number.isNaN(parsedUpdated.getTime()) ? parsedUpdated : null;
+
+  if (!Array.isArray(order.programs)) {
+    return {
+      hasPrograms: false,
+      amazonPrograms: [],
+      isEasyShipEligible: false,
+      externalUpdatedAt,
+    };
+  }
+
+  const normalized = Array.from(
+    new Set(
+      order.programs
+        .filter((p): p is string => typeof p === "string")
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0)
+    )
+  );
+
+  return {
+    hasPrograms: true,
+    amazonPrograms: normalized,
+    isEasyShipEligible: normalized.includes(AMAZON_EASY_SHIP_PROGRAM),
+    externalUpdatedAt,
+  };
+}
+
+/**
+ * Persists `amazonPrograms`, `isEasyShipEligible`, and `externalUpdatedAt` atomically
+ * on an Amazon Order, rejecting stale updates and non-Amazon orders.
+ */
+export async function syncAmazonOrderEasyShipEligibility(
+  ctx: TenantContext,
+  orderId: string,
+  amazonOrder: Pick<AmazonOrderV2026, "programs" | "lastUpdatedTime">
+): Promise<{ updated: boolean; reason?: "NON_AMAZON" | "STALE_ORDER" | "NOT_FOUND" | "NO_PROGRAMS" }> {
+  const tenantCtx = requireServiceTenantContext(ctx);
+  const resolved = resolveAmazonEasyShipEligibility(amazonOrder);
+
+  const existing = await prisma.order.findFirst({
+    where: { id: orderId, workspaceId: tenantCtx.workspaceId },
+    select: { id: true, marketplace: true, externalUpdatedAt: true },
+  });
+
+  if (!existing) {
+    return { updated: false, reason: "NOT_FOUND" };
+  }
+  if (existing.marketplace !== "AMAZON") {
+    return { updated: false, reason: "NON_AMAZON" };
+  }
+  if (
+    existing.externalUpdatedAt &&
+    resolved.externalUpdatedAt &&
+    resolved.externalUpdatedAt.getTime() < existing.externalUpdatedAt.getTime()
+  ) {
+    return { updated: false, reason: "STALE_ORDER" };
+  }
+
+  if (!resolved.hasPrograms) {
+    if (resolved.externalUpdatedAt) {
+      await prisma.order.updateMany({
+        where: { id: orderId, workspaceId: tenantCtx.workspaceId, marketplace: "AMAZON" },
+        data: { externalUpdatedAt: resolved.externalUpdatedAt },
+      });
+    }
+    return { updated: false, reason: "NO_PROGRAMS" };
+  }
+
+  await prisma.order.updateMany({
+    where: { id: orderId, workspaceId: tenantCtx.workspaceId, marketplace: "AMAZON" },
+    data: {
+      amazonPrograms: resolved.amazonPrograms,
+      isEasyShipEligible: resolved.isEasyShipEligible,
+      ...(resolved.externalUpdatedAt ? { externalUpdatedAt: resolved.externalUpdatedAt } : {}),
+    },
+  });
+
+  return { updated: true };
+}
+
+/**
+ * Bounded, idempotent backfill for legacy Amazon orders whose eligibility has not been established.
+ * Never infers eligibility from guessed fulfillment fields.
+ */
+export async function backfillAmazonOrderEasyShipEligibility(
+  ctx: TenantContext,
+  input: {
+    limit?: number;
+    fetchOrderByExternalId: (externalOrderId: string) => Promise<AmazonOrderV2026 | null>;
+  }
+): Promise<{ scanned: number; updated: number; skipped: number }> {
+  const tenantCtx = requireServiceTenantContext(ctx);
+  const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+
+  const legacyOrders = await prisma.order.findMany({
+    where: {
+      workspaceId: tenantCtx.workspaceId,
+      marketplace: "AMAZON",
+      externalUpdatedAt: null,
+      amazonPrograms: { isEmpty: true },
+    },
+    select: { id: true, externalOrderId: true },
+    take: limit,
+    orderBy: { createdAt: "asc" },
+  });
+
+  let updated = 0;
+  let skipped = 0;
+
+  for (const row of legacyOrders) {
+    const amazonOrder = await input.fetchOrderByExternalId(row.externalOrderId);
+    if (!amazonOrder || !Array.isArray(amazonOrder.programs)) {
+      skipped += 1;
+      continue;
+    }
+    const res = await syncAmazonOrderEasyShipEligibility(tenantCtx, row.id, amazonOrder);
+    if (res.updated) {
+      updated += 1;
+    } else {
+      skipped += 1;
+    }
+  }
+
+  return { scanned: legacyOrders.length, updated, skipped };
 }
 
 export function mapAmazonOrderV2026ToOmsInput(
@@ -535,6 +707,7 @@ export async function syncAmazonOrdersForAccount(
         }
         const mapped = mapAmazonOrderV2026ToOmsInput(order, account.id);
         const ingested = await ingestMarketplaceOrder(tenantCtx, mapped);
+        await syncAmazonOrderEasyShipEligibility(tenantCtx, ingested.order.id, order);
         ordersProcessed += 1;
 
         const status = order.fulfillment?.fulfillmentStatus ?? "";

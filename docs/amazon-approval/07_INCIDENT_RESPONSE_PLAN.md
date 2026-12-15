@@ -3,7 +3,7 @@
 **Status:** Policy documented & durable `SecurityIncident` + Resend HTTPS API delivery (`sendResendEmail`, `dispatchAmazonSecurityNotification`, independent 20-hour reminder, 5-attempt retry/`DEAD_LETTER`, `/api/cron/cleanup-rate-limits`) implemented and unit-tested locally (`20261212140000_security_incident_notifications` unapplied). Live `RESEND_API_KEY`, SPF/DKIM/DMARC DNS verification, and tabletop execution remain pending external setup.
 
 ## 1. Roles, Responsibilities & Point of Contact
-- **Named Incident Management Point of Contact:** Sole developer/operator of SelloOMS (`[OWNER_FULL_NAME]`, `[OWNER_SECURITY_EMAIL]`, `[OWNER_PHONE]` — fill actual contact details before Amazon Developer Profile submission).
+- **Named Incident Management Point of Contact:** Mohit Zalavadiya, sole developer/operator of SelloOMS (`[OWNER_SECURITY_EMAIL]` — proposed: `mhzalavadiya1504@gmail.com` pending monitoring confirmation, `[OWNER_PHONE]` — pending verified phone number).
 - **Decision Authority & Availability:** Sole developer/operator holds full containment, credential revocation, and external notification authority, available 7 days/week for SEV-1 / Amazon Information incidents.
 
 ## 2. Severity Classification & Scenarios

@@ -39,7 +39,24 @@ export interface AmazonCallbackDeps {
   completeAmazonOAuthCallback: typeof completeAmazonOAuthCallback;
 }
 
+function withNoReferrer(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("Referrer-Policy", "no-referrer");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export async function handleAmazonOAuthCallbackRequest(
+  request: Request,
+  deps: AmazonCallbackDeps
+): Promise<Response> {
+  return withNoReferrer(await handleAmazonOAuthCallbackRequestInner(request, deps));
+}
+
+async function handleAmazonOAuthCallbackRequestInner(
   request: Request,
   deps: AmazonCallbackDeps
 ): Promise<Response> {

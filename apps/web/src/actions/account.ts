@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { cookies, headers } from "next/headers";
 import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
-import { requireAuth } from "@/lib/auth/session";
+import { requireAuth, type UserSession } from "@/lib/auth/session";
 import {
   prisma,
   logAuditEvent,
@@ -26,6 +26,13 @@ import {
   INACTIVITY_COOKIE_NAME,
   INACTIVITY_COOKIE_OPTIONS,
 } from "@/lib/auth/inactivity";
+import {
+  executeEnrollTotp,
+  executeGetMfaOverview,
+  executeUnenrollTotp,
+  executeVerifyTotp,
+  type MfaHandlerDeps,
+} from "@/lib/auth/mfa-handler";
 
 export interface AccountActionResult<T = unknown> {
   success: boolean;
@@ -259,69 +266,135 @@ export async function changePasswordAction(
   }
 }
 
+function buildServerMfaDeps(sessionOverride?: UserSession): MfaHandlerDeps {
+  return {
+    async getActor() {
+      const session =
+        sessionOverride ??
+        (await requireAuth({ allowExpiredPassword: true, allowUnverifiedMfa: true }));
+      if (!session) return null;
+      return {
+        userId: session.user.id,
+        supabaseUserId: session.supabaseUserId,
+        workspaceId: session.workspace?.id,
+        role: session.user.role,
+      };
+    },
+    async getAssuranceLevel() {
+      const supabase = await createClient();
+      const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (error || !data) {
+        return {
+          currentLevel: null,
+          nextLevel: null,
+          error: error ?? { message: "Assurance lookup failed" },
+        };
+      }
+      const toAssuranceLevel = (value: unknown): "aal1" | "aal2" | null =>
+        value === "aal1" ? "aal1" : value === "aal2" ? "aal2" : null;
+      return {
+        currentLevel: toAssuranceLevel(data.currentLevel),
+        nextLevel: toAssuranceLevel(data.nextLevel),
+        error: null,
+      };
+    },
+    async listFactors() {
+      const supabase = await createClient();
+      const { data, error } = await supabase.auth.mfa.listFactors();
+      if (error || !data) {
+        return { all: [], error: error ?? { message: "Factor listing failed" } };
+      }
+      return { all: data.all ?? [], error: null };
+    },
+    async enrollTotp(friendlyName) {
+      const supabase = await createClient();
+      const { data, error } = await supabase.auth.mfa.enroll({
+        factorType: "totp",
+        friendlyName,
+      });
+      if (error || !data) {
+        return {
+          id: "",
+          qrCode: "",
+          secret: "",
+          uri: "",
+          error: error ?? { message: "Enrollment failed" },
+        };
+      }
+      return {
+        id: data.id,
+        qrCode: data.totp.qr_code,
+        secret: data.totp.secret,
+        uri: data.totp.uri,
+        error: null,
+      };
+    },
+    async challengeAndVerifyTotp(factorId, code) {
+      const supabase = await createClient();
+      const { error } = await supabase.auth.mfa.challengeAndVerify({
+        factorId,
+        code,
+      });
+      return { error: error ?? null };
+    },
+    async refreshSession() {
+      const supabase = await createClient();
+      const { error } = await supabase.auth.refreshSession();
+      return { error: error ?? null };
+    },
+    async unenrollFactor(factorId) {
+      const supabase = await createClient();
+      const { error } = await supabase.auth.mfa.unenroll({ factorId });
+      return { error: error ?? null };
+    },
+    async refreshInactivityStamp(supabaseUserId) {
+      try {
+        const cookieStore = await cookies();
+        const freshStamp = await createSignedInactivityStamp(supabaseUserId);
+        cookieStore.set(INACTIVITY_COOKIE_NAME, freshStamp, INACTIVITY_COOKIE_OPTIONS);
+      } catch {
+        // Ignored in read-only Server Component render contexts
+      }
+    },
+    revalidateSecurityPaths() {
+      try {
+        revalidatePath("/settings/account");
+        revalidatePath("/admin");
+        revalidatePath("/");
+      } catch {
+        // Ignored if called outside request mutation context
+      }
+    },
+    async logAuditEvent(entry) {
+      await logAuditEvent(entry);
+    },
+  };
+}
+
+export async function getMfaOverviewAction(sessionOverride?: UserSession) {
+  return executeGetMfaOverview(buildServerMfaDeps(sessionOverride));
+}
+
 export async function getMfaAssuranceStatusAction() {
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-  if (error || !data) {
-    return { ok: false as const, error: "Unable to verify MFA assurance level." };
+  const res = await executeGetMfaOverview(buildServerMfaDeps());
+  if (!res.ok || !res.overview) {
+    return { ok: false as const, error: res.error || "Unable to verify MFA assurance level." };
   }
   return {
     ok: true as const,
-    currentLevel: data.currentLevel,
-    nextLevel: data.nextLevel,
+    currentLevel: res.overview.currentLevel,
+    nextLevel: res.overview.nextLevel,
   };
 }
 
 export async function enrollMfaTotpAction(friendlyName = "SelloOMS Authenticator") {
-  const session = await requireAuth({ allowExpiredPassword: true, allowUnverifiedMfa: true });
-  if (!session) {
-    return { ok: false as const, error: "Unauthorized" };
-  }
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.mfa.enroll({
-    factorType: "totp",
-    friendlyName,
-  });
-  if (error || !data) {
-    return { ok: false as const, error: "Failed to enroll TOTP MFA factor." };
-  }
-  await logAuditEvent({
-    actorId: session.user.id,
-    workspaceId: session.workspace?.id,
-    action: "MFA_ENROLLMENT_INITIATED",
-    resource: "User",
-    resourceId: session.user.id,
-    metadata: { factorId: data.id },
-  });
-  return {
-    ok: true as const,
-    factorId: data.id,
-    qrCode: data.totp.qr_code,
-    secret: data.totp.secret,
-    uri: data.totp.uri,
-  };
+  return executeEnrollTotp(friendlyName, buildServerMfaDeps());
 }
 
 export async function verifyMfaTotpAction(factorId: string, code: string) {
-  const session = await requireAuth({ allowExpiredPassword: true, allowUnverifiedMfa: true });
-  if (!session) {
-    return { ok: false as const, error: "Unauthorized" };
-  }
-  const supabase = await createClient();
-  const { error } = await supabase.auth.mfa.challengeAndVerify({
-    factorId,
-    code: code.trim(),
-  });
-  if (error) {
-    return { ok: false as const, error: "Invalid TOTP verification code." };
-  }
-  await logAuditEvent({
-    actorId: session.user.id,
-    workspaceId: session.workspace?.id,
-    action: "MFA_TOTP_VERIFIED",
-    resource: "User",
-    resourceId: session.user.id,
-    metadata: { factorId },
-  });
-  return { ok: true as const };
+  return executeVerifyTotp({ factorId, code }, buildServerMfaDeps());
+}
+
+export async function unenrollMfaTotpAction(factorId: string) {
+  return executeUnenrollTotp({ factorId }, buildServerMfaDeps());
 }

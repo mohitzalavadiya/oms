@@ -1,4 +1,9 @@
-import { prisma, scheduleAmazonEasyShipShipment, syncAmazonOrdersForAccount } from "@oms/database";
+import {
+  prisma,
+  refreshAmazonAccountTokenForWorker,
+  scheduleAmazonEasyShipShipment,
+  syncAmazonOrdersForAccount,
+} from "@oms/database";
 import { loadWorkerConfig } from "./config";
 import { createWorkerExecutionContext } from "./context";
 import { startWorkerHealthServer, type WorkerHealthServer } from "./health";
@@ -42,6 +47,13 @@ async function main() {
     workerCtx,
     logger,
     wakeupSubscriber,
+    tokenRefreshExecutors: {
+      AMAZON: async ({ job, tenantContext, signal }) =>
+        refreshAmazonAccountTokenForWorker(tenantContext, {
+          marketplaceAccountId: job.marketplaceAccountId,
+          signal,
+        }),
+    },
     orderSyncExecutors: {
       AMAZON: async ({ job, tenantContext, signal }) =>
         syncAmazonOrdersForAccount(tenantContext, {

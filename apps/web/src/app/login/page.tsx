@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { loginSchema, sanitizeInternalRedirectPath, type LoginInput } from "@oms/shared";
 import { loginAction } from "@/actions/auth";
+import { resolvePostLoginRedirect } from "@/lib/auth/redirect";
 import { toast } from "sonner";
 import { Eye, EyeOff, AlertCircle, Mail, Lock } from "lucide-react";
 
@@ -35,6 +36,15 @@ function LoginForm() {
     if (errorParam === "forbidden") {
       return "You do not have permission to access that area.";
     }
+    if (
+      errorParam === "amazon_callback_invalid" ||
+      errorParam === "amazon_state_invalid" ||
+      errorParam === "amazon_seller_invalid" ||
+      errorParam === "amazon_version_invalid" ||
+      errorParam === "amazon_oauth_unavailable"
+    ) {
+      return "Amazon authorization parameters are invalid or expired. Please restart authorization from Amazon Seller Central.";
+    }
     return null;
   });
 
@@ -53,10 +63,22 @@ function LoginForm() {
             description: "Redirecting to your workspace...",
           });
           const safeDefault = sanitizeInternalRedirectPath(result.redirectUrl, "/");
-          const redirectTo = sanitizeInternalRedirectPath(
-            searchParams.get("redirectTo"),
-            safeDefault
-          );
+          const hasAmazonPendingFlow = Boolean(searchParams.get("amazon_callback_uri"));
+          let redirectTo: string;
+          if (hasAmazonPendingFlow) {
+            if (safeDefault.startsWith("/settings/account")) {
+              const targetUrl = new URL(safeDefault, window.location.origin);
+              targetUrl.searchParams.set("next", "/api/integrations/amazon/login-uri/continue");
+              redirectTo = `${targetUrl.pathname}${targetUrl.search}`;
+            } else {
+              redirectTo = "/api/integrations/amazon/login-uri/continue";
+            }
+          } else {
+            redirectTo = resolvePostLoginRedirect(
+              safeDefault,
+              searchParams.get("redirectTo")
+            );
+          }
           router.push(redirectTo);
           router.refresh();
         } else {

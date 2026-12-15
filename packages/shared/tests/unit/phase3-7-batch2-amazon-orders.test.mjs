@@ -40,7 +40,7 @@ test("fetchAmazonLwaAccessToken refreshes token and maps 400/401 to REAUTH_REQUI
     await assert.rejects(
       () =>
         fetchAmazonLwaAccessToken("Atzr|revoked", async () =>
-          new Response("unauthorized", { status: 401 })
+          new Response(JSON.stringify({ error: "invalid_grant" }), { status: 401 })
         ),
       /REAUTH_REQUIRED|re-authorization required/i
     );

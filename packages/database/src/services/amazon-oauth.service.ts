@@ -30,6 +30,7 @@ export interface AmazonOAuthStatePayload {
   actorId: string;
   workspaceId: string;
   marketplaceAccountId: string | null;
+  expectedSellingPartnerId?: string | null;
   issuedAt: number;
   expiresAt: number;
 }
@@ -73,6 +74,7 @@ export function mintAmazonOAuthState(
     actorId: string;
     workspaceId: string;
     marketplaceAccountId?: string | null;
+    expectedSellingPartnerId?: string | null;
     ttlSeconds?: number;
   },
   nowMs = Date.now()
@@ -85,6 +87,9 @@ export function mintAmazonOAuthState(
     actorId: input.actorId,
     workspaceId: input.workspaceId,
     marketplaceAccountId: input.marketplaceAccountId ?? null,
+    ...(input.expectedSellingPartnerId
+      ? { expectedSellingPartnerId: input.expectedSellingPartnerId }
+      : {}),
     issuedAt,
     expiresAt: issuedAt + (input.ttlSeconds ?? OAUTH_STATE_TTL_SECONDS),
   };
@@ -149,10 +154,52 @@ export function verifyAmazonOAuthStateSignature(
   return payload;
 }
 
+export async function consumePendingAmazonAuthNonce(
+  ctx: TenantContext,
+  input: { pendingNonce: string; sellingPartnerId: string }
+): Promise<void> {
+  const tenantCtx = requireServiceTenantContext(ctx);
+  if (!tenantCtx.actorId) {
+    throw new Error("Actor ID is required for Amazon OAuth");
+  }
+  const nonce = input.pendingNonce.trim();
+  if (!/^[a-f0-9]{32}$/i.test(nonce)) {
+    throw new DomainValidationError("Invalid pending Amazon authorization nonce", "OAUTH_PENDING_NONCE_INVALID");
+  }
+  try {
+    await withSerializableRetry(() =>
+      prisma.$transaction(async (tx) => {
+        await recordServiceAuditEvent(tx, {
+          context: tenantCtx,
+          action: "AMAZON_PENDING_OAUTH_CONSUMED",
+          resource: "MarketplaceAccount",
+          resourceId: tenantCtx.workspaceId!,
+          idempotencyKey: `amz:pending:consume:${nonce}`,
+          metadata: {
+            pendingNonce: nonce,
+            sellingPartnerId: input.sellingPartnerId,
+          },
+        });
+      })
+    );
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes("Unique constraint") || err.message.includes("P2002"))
+    ) {
+      throw new DomainConflictError(
+        "Pending Amazon authorization has already been consumed",
+        "OAUTH_PENDING_NONCE_REUSED"
+      );
+    }
+    translateServiceError(err);
+  }
+}
+
 export async function initiateAmazonOAuth(
   ctx: TenantContext,
-  input: { marketplaceAccountId?: string | null } = {}
-): Promise<{ authorizationUrl: string; nonce: string; expiresAt: number }> {
+  input: { marketplaceAccountId?: string | null; expectedSellingPartnerId?: string | null } = {}
+): Promise<{ authorizationUrl: string; state: string; nonce: string; expiresAt: number }> {
   const tenantCtx = requireServiceTenantContext(ctx);
   if (!tenantCtx.actorId) {
     throw new Error("Actor ID is required for Amazon OAuth");
@@ -162,6 +209,7 @@ export async function initiateAmazonOAuth(
     actorId: tenantCtx.actorId,
     workspaceId: tenantCtx.workspaceId,
     marketplaceAccountId: input.marketplaceAccountId ?? null,
+    expectedSellingPartnerId: input.expectedSellingPartnerId ?? null,
   });
 
   await prisma.$transaction(async (tx) => {
@@ -186,6 +234,7 @@ export async function initiateAmazonOAuth(
 
   return {
     authorizationUrl: url.toString(),
+    state,
     nonce: payload.nonce,
     expiresAt: payload.expiresAt,
   };
@@ -210,6 +259,15 @@ export async function completeAmazonOAuthCallback(
     actorId: tenantCtx.actorId,
     workspaceId: tenantCtx.workspaceId,
   });
+  if (
+    payload.expectedSellingPartnerId &&
+    input.sellingPartnerId.trim() !== payload.expectedSellingPartnerId
+  ) {
+    throw new DomainConflictError(
+      "Amazon selling_partner_id does not match pending authorization",
+      "OAUTH_SELLER_MISMATCH"
+    );
+  }
   const { clientId, clientSecret, redirectUri } = getAmazonLwaConfig();
   const vault = createCredentialVault(createEnvCredentialCipherProvider());
 
@@ -467,5 +525,360 @@ export async function verifyAmazonConnection(
   return {
     connected: true,
     marketplaceIds,
+  };
+}
+
+export class RetryableAmazonTokenRefreshError extends ProviderUnavailableError {
+  readonly retryAfterMs?: number;
+
+  constructor(
+    message: string,
+    reason = "AMAZON_LWA_REFRESH_FAILED",
+    retryAfterMs?: number
+  ) {
+    super(message, reason);
+    this.name = "RetryableAmazonTokenRefreshError";
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+export class PermanentAmazonTokenRefreshError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code = "AMAZON_LWA_PERMANENT_ERROR") {
+    super(message);
+    this.name = "PermanentAmazonTokenRefreshError";
+    this.code = code;
+  }
+}
+
+export type ClassifiedAmazonLwaFailure =
+  | {
+      readonly kind: "RETRYABLE";
+      readonly retryAfterMs?: number;
+      readonly reason: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "REAUTH_REQUIRED";
+      readonly message: string;
+    }
+  | {
+      readonly kind: "PERMANENT";
+      readonly code: string;
+      readonly message: string;
+    };
+
+/**
+ * Classifies non-OK Amazon LWA token-endpoint responses using ONLY the bounded
+ * OAuth `error` code (never logging or propagating raw response bodies or
+ * `error_description`). Distinguishes `invalid_grant` (seller reauth) from
+ * `invalid_client` / `unauthorized_client` / `invalid_request` (app/protocol).
+ */
+export async function classifyAmazonLwaErrorResponse(
+  res: Pick<Response, "status" | "headers" | "json">
+): Promise<ClassifiedAmazonLwaFailure> {
+  if (res.status === 429 || res.status >= 500) {
+    const retryAfterMs = parseLwaRetryAfterMs(res.headers.get("retry-after"));
+    return {
+      kind: "RETRYABLE",
+      retryAfterMs,
+      reason: res.status === 429 ? "AMAZON_LWA_RATE_LIMITED" : "AMAZON_LWA_REFRESH_FAILED",
+      message: `Amazon LWA token refresh failed with status ${res.status}`,
+    };
+  }
+
+  let errorCode: string | null = null;
+  try {
+    const body = (await res.json()) as { error?: unknown } | null;
+    if (body && typeof body.error === "string") {
+      const candidate = body.error.trim().toLowerCase();
+      if (/^[a-z0-9_]{1,40}$/.test(candidate)) {
+        errorCode = candidate;
+      }
+    }
+  } catch {
+    errorCode = null;
+  }
+
+  if ((res.status === 400 || res.status === 401) && errorCode === "invalid_grant") {
+    return {
+      kind: "REAUTH_REQUIRED",
+      message:
+        "Amazon LWA refresh token was rejected or revoked (invalid_grant); re-authorization required",
+    };
+  }
+
+  if (errorCode === "invalid_client") {
+    return {
+      kind: "PERMANENT",
+      code: "AMAZON_LWA_INVALID_CLIENT",
+      message: "Amazon LWA application credential error (invalid_client)",
+    };
+  }
+
+  if (errorCode === "unauthorized_client") {
+    return {
+      kind: "PERMANENT",
+      code: "AMAZON_LWA_UNAUTHORIZED_CLIENT",
+      message: "Amazon LWA application authorization error (unauthorized_client)",
+    };
+  }
+
+  if (errorCode === "invalid_request") {
+    return {
+      kind: "PERMANENT",
+      code: "AMAZON_LWA_INVALID_REQUEST",
+      message: "Amazon LWA rejected request parameters (invalid_request)",
+    };
+  }
+
+  if (errorCode) {
+    return {
+      kind: "PERMANENT",
+      code: "AMAZON_LWA_OAUTH_ERROR",
+      message: `Amazon LWA token endpoint returned error (${errorCode})`,
+    };
+  }
+
+  return {
+    kind: "PERMANENT",
+    code: "AMAZON_LWA_MALFORMED_ERROR_RESPONSE",
+    message: `Amazon LWA token endpoint rejected request with status ${res.status} and missing or malformed error code`,
+  };
+}
+
+function parseLwaRetryAfterMs(headerValue: string | null): number | undefined {
+  if (!headerValue) {
+    return undefined;
+  }
+  const numeric = Number(headerValue);
+  if (Number.isFinite(numeric) && numeric >= 0) {
+    return Math.round(numeric * 1000);
+  }
+  const dateMs = Date.parse(headerValue);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - Date.now());
+  }
+  return undefined;
+}
+
+export interface RefreshAmazonAccountTokenInput {
+  readonly marketplaceAccountId: string;
+  readonly signal?: AbortSignal;
+}
+
+export interface RefreshAmazonAccountTokenDependencies {
+  readonly fetchFn?: FetchLike;
+  readonly prismaClient?: Pick<typeof prisma, "marketplaceAccount" | "marketplaceCredential">;
+  readonly decryptCredentialRow?: (row: {
+    workspaceId: string;
+    marketplaceAccountId: string;
+    version: number;
+    keyVersion: string;
+    encryptedPayload: string;
+  }) => Record<string, unknown>;
+  readonly getClientCredentials?: () => { clientId: string; clientSecret: string };
+}
+
+/**
+ * Worker-facing Amazon LWA token refresh executor.
+ * Decrypts the active encrypted credential via Credential Vault, performs an LWA
+ * `refresh_token` exchange, distinguishes permanent revocation (`REAUTH_REQUIRED`)
+ * from transient 429/5xx/network failures, and returns ONLY non-secret / vault-ready
+ * payload without logging tokens or client secrets.
+ */
+export async function refreshAmazonAccountTokenForWorker(
+  ctx: TenantContext,
+  input: RefreshAmazonAccountTokenInput,
+  deps: RefreshAmazonAccountTokenDependencies = {}
+): Promise<{
+  readonly payload: Record<string, unknown>;
+  readonly expiresAt: Date | null;
+}> {
+  const tenantCtx = requireServiceTenantContext(ctx);
+  if (!input?.marketplaceAccountId || typeof input.marketplaceAccountId !== "string") {
+    throw new DomainValidationError("marketplaceAccountId is required");
+  }
+  if (input.signal?.aborted) {
+    throw new DomainConflictError(
+      "Amazon token refresh aborted due to lease loss or shutdown",
+      "SYNC_JOB_LEASE_LOST"
+    );
+  }
+
+  const db = deps.prismaClient ?? prisma;
+  const account = await db.marketplaceAccount.findFirst({
+    where: {
+      workspaceId: tenantCtx.workspaceId,
+      id: input.marketplaceAccountId,
+      channel: "AMAZON",
+    },
+    select: {
+      id: true,
+      status: true,
+      externalSellerId: true,
+    },
+  });
+
+  if (!account) {
+    throw new DomainNotFoundError(
+      "Amazon MarketplaceAccount not found in workspace",
+      "AMAZON_ACCOUNT_NOT_FOUND"
+    );
+  }
+  if (account.status === "DISCONNECTED") {
+    throw new DomainConflictError(
+      "Amazon MarketplaceAccount is DISCONNECTED",
+      "AMAZON_ACCOUNT_NOT_CONNECTED"
+    );
+  }
+  if (account.status !== "CONNECTED") {
+    throw new DomainConflictError(
+      `Amazon account status "${account.status}" requires re-authorization`,
+      "REAUTH_REQUIRED"
+    );
+  }
+
+  const cred = await db.marketplaceCredential.findFirst({
+    where: {
+      workspaceId: tenantCtx.workspaceId,
+      marketplaceAccountId: account.id,
+      isActive: true,
+    },
+    orderBy: { version: "desc" },
+  });
+
+  if (!cred) {
+    throw new DomainNotFoundError(
+      "Active Amazon MarketplaceCredential not found in workspace",
+      "AMAZON_CREDENTIAL_NOT_FOUND"
+    );
+  }
+
+  const decryptFn =
+    deps.decryptCredentialRow ??
+    ((row) =>
+      createCredentialVault(createEnvCredentialCipherProvider()).decryptCredentialRow(row));
+  const unsealed = decryptFn({
+    workspaceId: tenantCtx.workspaceId,
+    marketplaceAccountId: account.id,
+    version: cred.version,
+    keyVersion: cred.keyVersion,
+    encryptedPayload: cred.encryptedPayload,
+  }) as {
+    refreshToken?: unknown;
+    sellingPartnerId?: unknown;
+    marketplaceId?: unknown;
+  };
+
+  if (typeof unsealed?.refreshToken !== "string" || unsealed.refreshToken.trim().length === 0) {
+    throw new DomainValidationError("Amazon credential payload is missing refreshToken");
+  }
+
+  const getClientCreds =
+    deps.getClientCredentials ??
+    (() => {
+      const clientId = (process.env.AMAZON_LWA_CLIENT_ID ?? "").trim();
+      const clientSecret = (process.env.AMAZON_LWA_CLIENT_SECRET ?? "").trim();
+      if (!clientId || !clientSecret) {
+        throw new ProviderUnavailableError(
+          "Amazon LWA client credentials are not configured",
+          "AMAZON_LWA_NOT_CONFIGURED"
+        );
+      }
+      return { clientId, clientSecret };
+    });
+  const { clientId, clientSecret } = getClientCreds();
+  const fetchFn = deps.fetchFn ?? globalThis.fetch;
+
+  let res: Awaited<ReturnType<FetchLike>>;
+  try {
+    res = await fetchFn(AMAZON_LWA_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: unsealed.refreshToken,
+        client_id: clientId,
+        client_secret: clientSecret,
+      }).toString(),
+      signal: input.signal,
+    });
+  } catch (err) {
+    if (input.signal?.aborted) {
+      throw new DomainConflictError(
+        "Amazon token refresh aborted due to lease loss or shutdown",
+        "SYNC_JOB_LEASE_LOST"
+      );
+    }
+    throw new RetryableAmazonTokenRefreshError(
+      `Amazon LWA network failure: ${err instanceof Error ? err.message : "Request failed"}`,
+      "AMAZON_LWA_NETWORK_ERROR"
+    );
+  }
+
+  if (!res.ok) {
+    const classified = await classifyAmazonLwaErrorResponse(res);
+    if (classified.kind === "REAUTH_REQUIRED") {
+      throw new DomainConflictError(classified.message, "REAUTH_REQUIRED");
+    }
+    if (classified.kind === "RETRYABLE") {
+      throw new RetryableAmazonTokenRefreshError(
+        classified.message,
+        classified.reason,
+        classified.retryAfterMs
+      );
+    }
+    throw new PermanentAmazonTokenRefreshError(classified.message, classified.code);
+  }
+
+  let tokenJson: {
+    access_token?: unknown;
+    refresh_token?: unknown;
+    expires_in?: unknown;
+  };
+  try {
+    tokenJson = (await res.json()) as typeof tokenJson;
+  } catch {
+    throw new RetryableAmazonTokenRefreshError(
+      "Amazon LWA token response contained invalid JSON",
+      "AMAZON_LWA_INVALID_RESPONSE"
+    );
+  }
+
+  if (typeof tokenJson?.access_token !== "string" || tokenJson.access_token.trim().length === 0) {
+    throw new RetryableAmazonTokenRefreshError(
+      "Amazon LWA token response did not include access_token",
+      "AMAZON_LWA_MISSING_ACCESS_TOKEN"
+    );
+  }
+
+  const nextRefreshToken =
+    typeof tokenJson.refresh_token === "string" && tokenJson.refresh_token.trim().length > 0
+      ? tokenJson.refresh_token
+      : unsealed.refreshToken;
+
+  const expiresInSec =
+    typeof tokenJson.expires_in === "number" &&
+    Number.isFinite(tokenJson.expires_in) &&
+    tokenJson.expires_in > 0
+      ? tokenJson.expires_in
+      : null;
+
+  return {
+    payload: {
+      refreshToken: nextRefreshToken,
+      sellingPartnerId:
+        typeof unsealed.sellingPartnerId === "string" && unsealed.sellingPartnerId.length > 0
+          ? unsealed.sellingPartnerId
+          : account.externalSellerId,
+      marketplaceId:
+        typeof unsealed.marketplaceId === "string" && unsealed.marketplaceId.length > 0
+          ? unsealed.marketplaceId
+          : AMAZON_INDIA_MARKETPLACE_ID,
+      lastVerifiedAt: new Date().toISOString(),
+    },
+    expiresAt: expiresInSec !== null ? new Date(Date.now() + expiresInSec * 1000) : null,
   };
 }

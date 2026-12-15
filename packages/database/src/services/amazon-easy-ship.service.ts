@@ -123,6 +123,34 @@ export function validateEasyShipMarketplaceId(marketplaceId: string): void {
   }
 }
 
+export const EASY_SHIP_MIN_WEIGHT_GRAMS = 11;
+export const EASY_SHIP_MAX_WEIGHT_GRAMS = 22_000;
+export const EASY_SHIP_MAX_DIMENSIONS_CM = [70, 70, 45] as const;
+
+/**
+ * Converts a weight in kilograms (decimal number or string) to exact integer grams.
+ * Rejects non-positive values and fractional grams without floating-point rounding.
+ */
+export function kgToIntegerGrams(weightKg: number | string): number {
+  const raw = typeof weightKg === "number" ? weightKg.toString() : String(weightKg).trim();
+  if (!/^\d+(\.\d+)?$/.test(raw)) {
+    throw new DomainValidationError("Package weight (kg) must be a valid positive decimal number.");
+  }
+  const [wholePart, fracPart = ""] = raw.split(".");
+  if (fracPart.length > 3) {
+    throw new DomainValidationError(
+      "Package weight (kg) must not contain fractional grams (at most 3 decimal places)."
+    );
+  }
+  const grams = Number(wholePart) * 1000 + Number(fracPart.padEnd(3, "0"));
+  if (!Number.isSafeInteger(grams) || grams < EASY_SHIP_MIN_WEIGHT_GRAMS || grams > EASY_SHIP_MAX_WEIGHT_GRAMS) {
+    throw new DomainValidationError(
+      `Package weight must be between ${EASY_SHIP_MIN_WEIGHT_GRAMS} g and ${EASY_SHIP_MAX_WEIGHT_GRAMS} g (22 kg).`
+    );
+  }
+  return grams;
+}
+
 export function validateEasyShipPackageInput(
   dimensions: { lengthCm: number; widthCm: number; heightCm: number },
   weightGrams: number
@@ -138,12 +166,27 @@ export function validateEasyShipPackageInput(
   ) {
     throw new DomainValidationError("Package dimensions (lengthCm, widthCm, heightCm) must be positive numbers.");
   }
-  if (!Number.isFinite(weightGrams) || weightGrams <= 0) {
-    throw new DomainValidationError("Package weightGrams must be a positive number.");
+  const sorted = [lengthCm, widthCm, heightCm].sort((a, b) => b - a);
+  if (
+    sorted[0] >= EASY_SHIP_MAX_DIMENSIONS_CM[0] ||
+    sorted[1] >= EASY_SHIP_MAX_DIMENSIONS_CM[1] ||
+    sorted[2] >= EASY_SHIP_MAX_DIMENSIONS_CM[2]
+  ) {
+    throw new DomainValidationError(
+      "Package dimensions must be strictly less than 70 x 70 x 45 cm (when sorted descending)."
+    );
+  }
+  if (!Number.isFinite(weightGrams) || !Number.isInteger(weightGrams)) {
+    throw new DomainValidationError("Package weightGrams must be a whole integer number of grams.");
+  }
+  if (weightGrams < EASY_SHIP_MIN_WEIGHT_GRAMS || weightGrams > EASY_SHIP_MAX_WEIGHT_GRAMS) {
+    throw new DomainValidationError(
+      `Package weight must be between ${EASY_SHIP_MIN_WEIGHT_GRAMS} g and ${EASY_SHIP_MAX_WEIGHT_GRAMS} g (22 kg).`
+    );
   }
 
   return {
-    dimensions: { length: lengthCm, width: widthCm, height: heightCm, unit: "cm" },
+    dimensions: { length: sorted[0], width: sorted[1], height: sorted[2], unit: "cm" },
     weight: { value: weightGrams, unit: "g" },
   };
 }

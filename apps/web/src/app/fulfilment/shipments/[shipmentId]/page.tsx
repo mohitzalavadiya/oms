@@ -45,6 +45,10 @@ export default async function ShipmentDetailPage({
     listDeliveryEventsForShipment(session.tenantContext, shipmentId),
   ]);
 
+  const isEasyShipEligible =
+    (order as { marketplace?: string }).marketplace === "AMAZON" &&
+    Boolean((order as { isEasyShipEligible?: boolean }).isEasyShipEligible);
+
   return (
     <ShellContextProvider value={toWorkspaceShellContext(session)}>
       <ShipmentDetailClient
@@ -52,6 +56,10 @@ export default async function ShipmentDetailPage({
         order={serializeOrderDetail(order)}
         custody={serializeCustodySummary(custodySummary)}
         deliveryLogs={deliveryLogs.map(serializeDeliveryEventLog)}
+        easyShip={{
+          isEligible: isEasyShipEligible,
+          externalShipmentId: shipment.awbNumber ?? null,
+        }}
       />
     </ShellContextProvider>
   );

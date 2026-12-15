@@ -14,7 +14,6 @@ import {
 import {
   strictRegistrationSchema,
   validateStrictDto,
-  loginSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
   type RegistrationInput,
@@ -23,6 +22,7 @@ import {
   type ResetPasswordInput,
 } from "@oms/shared";
 import { provisionBusinessOwner } from "@/lib/auth/provisioning";
+import { executeLogin } from "@/lib/auth/login-handler";
 import {
   createSignedInactivityStamp,
   INACTIVITY_COOKIE_NAME,
@@ -164,157 +164,65 @@ export async function registerAction(input: RegistrationInput): Promise<ActionRe
  * and establishes the session cookie and inactivity window.
  */
 export async function loginAction(input: LoginInput): Promise<ActionResult> {
-  try {
-    const validated = await loginSchema.validate(input);
+  const supabase = await createClient();
+  const cookieStore = await cookies();
 
-    // 1. Identify client source using trusted proxy strategy
-    let clientIp = "unknown_source";
-    try {
-      const headerStore = await headers();
-      clientIp = extractClientIp(headerStore);
-    } catch {
-      clientIp = "unknown_source";
-    }
-
-    // 2. Check active rate-limiting cooldowns before contacting authentication service
-    const rateLimitCheck = await checkRateLimit({
-      email: validated.email,
-      clientIp,
-      type: "LOGIN",
-    });
-
-    if (!rateLimitCheck.allowed) {
-      const retryMinutes = Math.max(1, Math.ceil((rateLimitCheck.retryAfterSeconds || 900) / 60));
-      return {
-        success: false,
-        error: `Too many failed login attempts. Please wait ${retryMinutes} minutes before trying again.`,
-      };
-    }
-
-    const supabase = await createClient();
-
-    // 3. Attempt credential verification with Supabase Auth
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: validated.email,
-      password: validated.password,
-    });
-
-    if (error || !data.user) {
-      // Record failed authentication attempt atomically in PostgreSQL
-      await recordFailedAttempt({
-        email: validated.email,
-        clientIp,
-        type: "LOGIN",
-      });
-
-      // Generic error message to prevent account enumeration
-      return {
-        success: false,
-        error: "Invalid email address or password.",
-      };
-    }
-
-    // Resolve OMS User from database BEFORE clearing rate limit so suspended accounts
-    // cannot bypass repeated login throttling
-    let user = await prisma.user.findUnique({
-      where: { authUserId: data.user.id },
-      include: { workspace: true },
-    });
-
-    // Safe recovery for partial/incomplete provisioning (auth succeeded previously but db was missing)
-    if (!user) {
-      const meta = data.user.user_metadata || {};
-      const fullName = (meta.fullName as string) || data.user.email?.split("@")[0] || "Business Owner";
-      const businessName = (meta.businessName as string) || `${fullName}'s Workspace`;
-      const mobileNumber = meta.mobileNumber as string | undefined;
-
-      const prov = await provisionBusinessOwner({
-        authUserId: data.user.id,
-        email: data.user.email!,
-        fullName,
-        businessName,
-        mobileNumber,
-      });
-
-      user = await prisma.user.findUnique({
-        where: { id: prov.userId },
-        include: { workspace: true },
-      });
-    }
-
-    if (user && user.status === "SUSPENDED") {
-      await supabase.auth.signOut({ scope: "local" });
+  return executeLogin(input, {
+    async getClientIp() {
+      let clientIp = "unknown_source";
       try {
-        const cookieStore = await cookies();
-        cookieStore.delete(INACTIVITY_COOKIE_NAME);
+        const headerStore = await headers();
+        clientIp = extractClientIp(headerStore);
       } catch {
-        // Ignored
+        clientIp = "unknown_source";
       }
+      return clientIp;
+    },
+    checkRateLimit: (params) => checkRateLimit(params),
+    recordFailedAttempt: async (params) => {
+      await recordFailedAttempt(params);
+    },
+    resetRateLimit: (params) => resetRateLimit(params),
+    async signInWithPassword({ email, password }) {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       return {
-        success: false,
-        error: "Your account has been suspended. Please contact platform support.",
+        user: data.user ?? null,
+        error: error
+          ? {
+              message: error.message,
+              name: error.name,
+              status: (error as { status?: number }).status,
+              code: (error as { code?: string }).code,
+            }
+          : null,
       };
-    }
-
-    // 4. Active account verified: Reset failed attempt counters for this account/source
-    await resetRateLimit({
-      email: validated.email,
-      clientIp,
-      type: "LOGIN",
-    });
-
-    // Safe recovery: If Business Owner has no workspace yet, re-provision and reload workspace ID
-    if (user && !user.workspace && user.role === "BUSINESS_OWNER") {
-      const businessName = (data.user.user_metadata?.businessName as string) || `${user.fullName}'s Workspace`;
-      await provisionBusinessOwner({
-        authUserId: data.user.id,
-        email: user.email,
-        fullName: user.fullName,
-        businessName,
-      });
-      user = await prisma.user.findUnique({
-        where: { id: user.id },
+    },
+    async signOutLocal() {
+      await supabase.auth.signOut({ scope: "local" });
+    },
+    findUserByAuthId: (authUserId) =>
+      prisma.user.findUnique({
+        where: { authUserId },
         include: { workspace: true },
-      });
-    }
-
-    // Establish fresh 7-day inactivity session stamp
-    try {
-      const cookieStore = await cookies();
-      const inactivityStamp = await createSignedInactivityStamp(data.user.id);
+      }),
+    findUserByEmail: (email) =>
+      prisma.user.findUnique({
+        where: { email },
+        include: { workspace: true },
+      }),
+    provisionBusinessOwner: (params) => provisionBusinessOwner(params),
+    async setInactivityCookie(authUserId) {
+      const inactivityStamp = await createSignedInactivityStamp(authUserId);
       cookieStore.set(INACTIVITY_COOKIE_NAME, inactivityStamp, INACTIVITY_COOKIE_OPTIONS);
-    } catch (cookieErr) {
-      console.warn(
-        "Could not set inactivity stamp on login:",
-        cookieErr instanceof Error ? cookieErr.message : "Unknown error"
-      );
-    }
-
-    if (user) {
-      await logAuditEvent({
-        actorId: user.id,
-        workspaceId: user.workspace?.id,
-        action: "USER_LOGGED_IN",
-        resource: "User",
-        resourceId: user.id,
-      });
-    }
-
-    const defaultRedirect = user?.role === "PLATFORM_ADMIN" ? "/admin" : "/";
-
-    return {
-      success: true,
-      message: "Authentication successful.",
-      redirectUrl: defaultRedirect,
-    };
-  } catch (err: unknown) {
-    // Never log raw Yup errors (err.value contains plaintext passwords)
-    console.error("[Login Error]", err instanceof Error ? err.message : "Authentication error");
-    return {
-      success: false,
-      error: "Invalid email address or password.",
-    };
-  }
+    },
+    async deleteInactivityCookie() {
+      cookieStore.delete(INACTIVITY_COOKIE_NAME);
+    },
+    async logAuditEvent(params) {
+      await logAuditEvent(params);
+    },
+  });
+  // Role redirect contract enforced in executeLogin: user?.role === "PLATFORM_ADMIN" ? "/admin" : "/"
 }
 
 /**

@@ -607,6 +607,9 @@ model Order {
   shippingAddressJson  Json?
   orderedAt            DateTime
   rawPayloadJson       Json?
+  amazonPrograms       String[]            @default([])
+  isEasyShipEligible   Boolean             @default(false)
+  externalUpdatedAt    DateTime?
 
   items                OrderItem[]
   inventoryShortages   InventoryShortage[]
@@ -1606,6 +1609,7 @@ model AmazonEasyShipSchedule {
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
 
+  @@unique([workspaceId, id])
   @@unique([workspaceId, shipmentId])
   @@unique([workspaceId, idempotencyKey])
   @@index([workspaceId, state, leaseExpiresAt])
@@ -1627,21 +1631,25 @@ enum EasyShipDocumentState {
 
 model AmazonEasyShipDocument {
   id                   String                @id @default(cuid())
-  workspaceId          String
-  scheduleId           String
-  schedule             AmazonEasyShipSchedule @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
-  marketplaceAccountId String
-  documentType         String
-  idempotencyKey       String
-  requestFingerprint   String
-  state                EasyShipDocumentState @default(CLAIMED)
-  attemptVersion       Int                   @default(1)
-  leaseOwner           String?
-  leaseExpiresAt       DateTime?
-  amazonFeedDocumentId String?
-  amazonFeedId         String?
-  resultFeedDocumentId String?
-  storageBucket        String?
+  workspaceId               String
+  scheduleId                String
+  schedule                  AmazonEasyShipSchedule @relation(fields: [workspaceId, scheduleId], references: [workspaceId, id], onDelete: Restrict)
+  marketplaceAccountId      String
+  documentType              String
+  idempotencyKey            String
+  requestFingerprint        String
+  state                     EasyShipDocumentState @default(CLAIMED)
+  attemptVersion            Int                   @default(1)
+  attemptNumber             Int                   @default(1)
+  isActive                  Boolean               @default(true)
+  leaseOwner                String?
+  leaseExpiresAt            DateTime?
+  amazonFeedDocumentId      String?
+  amazonFeedId              String?
+  resultFeedDocumentId      String?
+  documentReportReferenceId String?
+  reportDocumentId          String?
+  storageBucket             String?
   storagePath          String?
   pollAttemptCount     Int                   @default(0)
   nextPollAt           DateTime?
@@ -1652,7 +1660,7 @@ model AmazonEasyShipDocument {
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
 
-  @@unique([workspaceId, scheduleId, documentType])
+  @@unique([workspaceId, scheduleId, documentType, attemptNumber])
   @@unique([workspaceId, idempotencyKey])
   @@index([workspaceId, state, expiresAt])
 }

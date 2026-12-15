@@ -30,14 +30,23 @@ if (!rootDir) {
   rootDir = path.resolve(import.meta.dirname, '../../../');
 }
 
+const webDir = path.join(rootDir, 'apps', 'web');
 const rootEnv = path.join(rootDir, '.env');
+const webEnv = path.join(webDir, '.env');
+const rootEnvLocal = path.join(rootDir, '.env.local');
+const webEnvLocal = path.join(webDir, '.env.local');
 
 // Resolve the Prisma CLI entry point portably via Node module resolution
 const prismaEntry = require.resolve('prisma/build/index.js');
 
-// Build Node execution arguments with native Node 22 --env-file-if-exists
+// Canonical monorepo precedence:
+//   process.env > apps/web/.env.local > root/.env.local > apps/web/.env > root/.env
+// Node --env-file-if-exists preserves already-set process.env vars and lets later files override earlier ones.
 const nodeArgs = [
   `--env-file-if-exists=${rootEnv}`,
+  `--env-file-if-exists=${webEnv}`,
+  `--env-file-if-exists=${rootEnvLocal}`,
+  `--env-file-if-exists=${webEnvLocal}`,
   prismaEntry,
   ...process.argv.slice(2)
 ];

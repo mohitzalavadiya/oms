@@ -21,13 +21,15 @@ test("Password Policy Validation", async (t) => {
   await t.test("accepts passwords fulfilling all 5 criteria", () => {
     assert.strictEqual(meetsPasswordPolicy("StrongP@ssw0rd!"), true);
     assert.strictEqual(passwordValidation.isValidSync("StrongP@ssw0rd!"), true);
-    assert.strictEqual(meetsPasswordPolicy("Abcd1234#"), true);
+    assert.strictEqual(meetsPasswordPolicy("Abcd12345678#"), true);
     assert.strictEqual(meetsPasswordPolicy("Surat@OMS2026"), true);
   });
 
-  await t.test("rejects passwords under 8 characters", () => {
+  await t.test("rejects passwords under 12 characters", () => {
     assert.strictEqual(meetsPasswordPolicy("Aa1!"), false);
     assert.strictEqual(passwordValidation.isValidSync("Aa1!"), false);
+    assert.strictEqual(meetsPasswordPolicy("Short12345#"), false);
+    assert.strictEqual(passwordValidation.isValidSync("Short12345#"), false);
   });
 
   await t.test("rejects passwords missing uppercase", () => {
