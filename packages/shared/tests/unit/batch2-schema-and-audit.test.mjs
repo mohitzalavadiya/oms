@@ -157,20 +157,27 @@ const EXPECTED_ENUM_VALUES = {
   ],
 };
 
+const EXPECTED_PHASE3_7_AND_SECURITY_MODELS = [
+  "AmazonEasyShipSchedule",
+  "AmazonEasyShipDocument",
+  "SecurityIncident",
+];
+
 test("Batch 2 Schema Models, Enums & Immutability Contract (Offline)", async (t) => {
-  await t.test("generated Prisma client exposes the 4 Phase 2 + 18 MVP + 10 Phase 3.5 Batch 1 + 7 Phase 3.6 Batch 1 models", () => {
+  await t.test("generated Prisma client exposes the 4 Phase 2 + 18 MVP + 10 Phase 3.5 Batch 1 + 7 Phase 3.6 Batch 1 + 3 Phase 3.7/Security models", () => {
     const dmmfModels = Prisma.dmmf.datamodel.models.map((m) => m.name);
     const expectedAll = [
       ...EXPECTED_PHASE2_MODELS,
       ...EXPECTED_MVP_MODELS,
       ...EXPECTED_PHASE3_5_MODELS,
       ...EXPECTED_PHASE3_6_MODELS,
+      ...EXPECTED_PHASE3_7_AND_SECURITY_MODELS,
     ];
 
     assert.strictEqual(
       dmmfModels.length,
-      39,
-      `Expected exactly 39 models (4 Phase 2 + 18 MVP + 10 Phase 3.5 + 7 Phase 3.6), found ${dmmfModels.length}: ${dmmfModels.join(", ")}`
+      42,
+      `Expected exactly 42 models (4 Phase 2 + 18 MVP + 10 Phase 3.5 + 7 Phase 3.6 + 3 Phase 3.7/Security), found ${dmmfModels.length}: ${dmmfModels.join(", ")}`
     );
 
     for (const modelName of expectedAll) {
@@ -182,7 +189,7 @@ test("Batch 2 Schema Models, Enums & Immutability Contract (Offline)", async (t)
     }
 
     const dmmfEnums = Prisma.dmmf.datamodel.enums;
-    assert.strictEqual(dmmfEnums.length, 37, "Expected 37 Prisma enums (2 Phase 2 + 15 Batch 2 + 9 Phase 3.5 + 11 Phase 3.6)");
+    assert.strictEqual(dmmfEnums.length, 41, "Expected 41 Prisma enums (2 Phase 2 + 15 Batch 2 + 9 Phase 3.5 + 11 Phase 3.6 + 4 Phase 3.7/Security)");
     for (const [enumName, expectedLabels] of Object.entries(EXPECTED_ENUM_VALUES)) {
       const enumDef = dmmfEnums.find((e) => e.name === enumName);
       assert.ok(enumDef, `Missing Prisma enum ${enumName}`);
