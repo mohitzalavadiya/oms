@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-12  
 **Prior Rejection Date:** 2026-12-12  
-**Operating Model:** Solo independent developer/operator (India), public multi-tenant SaaS (`app.sellooms.com`), Amazon India (`A21TJRUUN4KGV`), Amazon Easy Ship only.  
+**Operating Model:** Solo independent developer/operator (Mohit Zalavadiya, India), public multi-tenant SaaS (`app.sellooms.in`), Amazon India (`A21TJRUUN4KGV`), Amazon Easy Ship only.  
 **Production Readiness Decision:** **NOT READY FOR PRODUCTION**  
 **Amazon Resubmission Decision:** **READY AFTER SPECIFIED OWNER ACTIONS**
 

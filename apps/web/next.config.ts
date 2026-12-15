@@ -1,23 +1,9 @@
 import type { NextConfig } from "next";
-import path from "node:path";
-import fs from "node:fs";
+import { loadMonorepoEnvFiles } from "./src/lib/env/root-env";
 import { getAppSecurityHeaders } from "./src/lib/security/headers";
 
-// Ensure root .env is loaded as the single source of truth across monorepo packages
-if (!process.env.NEXT_PUBLIC_SUPABASE_URL && typeof process.loadEnvFile === "function") {
-  const rootEnvCandidates = [
-    path.resolve(process.cwd(), ".env"),
-    path.resolve(process.cwd(), "../../.env"),
-  ];
-  for (const envPath of rootEnvCandidates) {
-    if (fs.existsSync(envPath)) {
-      try {
-        process.loadEnvFile(envPath);
-        break;
-      } catch {}
-    }
-  }
-}
+// Ensure monorepo env precedence (process.env > apps/web/.env.local > root/.env.local > apps/web/.env > root/.env)
+loadMonorepoEnvFiles(import.meta.dirname || process.cwd());
 
 const nextConfig: NextConfig = {
   /* config options here */

@@ -826,6 +826,7 @@ export interface FailSyncJobInput {
   errorMessage: string;
   retryable?: boolean;
   retryDelayMs?: number;
+  markAccountError?: boolean;
 }
 
 export interface ExpireExhaustedSyncJobsInput {

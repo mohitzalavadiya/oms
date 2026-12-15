@@ -249,7 +249,7 @@ export async function requirePlatformAdmin(options?: {
         case "ACCOUNT_SUSPENDED":
           redirect("/login?error=account_suspended");
         case "FORBIDDEN_ROLE":
-          redirect("/admin?error=forbidden");
+          redirect("/?error=forbidden");
         case "PASSWORD_EXPIRED":
           redirect("/settings/account?passwordExpired=1");
         case "MFA_REQUIRED":

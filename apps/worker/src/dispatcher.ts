@@ -1,11 +1,15 @@
 import type { Channel, MarketplaceSyncJob, SyncJobType } from "@prisma/client";
 import {
   acquireTokenRefreshLock,
+  AmazonEasyShipApiError,
   completeSyncJob,
   DomainConflictError,
+  DomainNotFoundError,
+  DomainValidationError,
   failSyncJob,
   heartbeatSyncJob,
   PermanentAmazonSyncError,
+  PermanentAmazonTokenRefreshError,
   prisma,
   releaseTokenRefreshLock,
   type TenantContext,
@@ -71,6 +75,8 @@ export interface DispatcherDependencies {
   readonly failJob?: typeof failSyncJob;
   readonly heartbeatOrderSync?: typeof heartbeatSyncJob;
   readonly completeOrderSync?: typeof completeSyncJob;
+  readonly heartbeatShipmentSync?: typeof heartbeatSyncJob;
+  readonly completeShipmentSync?: typeof completeSyncJob;
   readonly assertTokenRefreshExecutable?: typeof assertTokenRefreshJobExecutableInternal;
   readonly heartbeatTokenRefresh?: typeof heartbeatTokenRefreshJobAndLockInternal;
   readonly completeTokenRefresh?: typeof completeTokenRefreshJobAndCredentialInternal;
@@ -98,6 +104,195 @@ function isLeaseOrLockLossError(err: unknown): boolean {
     code === "ACCOUNT_SUSPENDED" ||
     code === "SYSTEM_ACCOUNT_INELIGIBLE"
   );
+}
+
+function classifyDispatchError(
+  err: unknown,
+  timedOut: boolean
+): {
+  readonly isReauthRequired: boolean;
+  readonly isPermanent: boolean;
+  readonly retryDelayMs: number | undefined;
+} {
+  const isReauthRequired =
+    (err instanceof DomainConflictError && err.reason === "REAUTH_REQUIRED") ||
+    (err instanceof AmazonEasyShipApiError && err.status === 401);
+
+  const isPermanent =
+    !timedOut &&
+    (isReauthRequired ||
+      err instanceof PermanentTokenRefreshError ||
+      err instanceof PermanentAmazonTokenRefreshError ||
+      err instanceof PermanentAmazonSyncError ||
+      err instanceof DomainValidationError ||
+      err instanceof DomainNotFoundError ||
+      (err instanceof DomainConflictError &&
+        err.reason === "AMAZON_ACCOUNT_NOT_CONNECTED") ||
+      (err instanceof AmazonEasyShipApiError && !err.retryable));
+
+  const rawRetryAfter = (err as { retryAfterMs?: unknown })?.retryAfterMs;
+  const retryDelayMs =
+    !isPermanent &&
+    !timedOut &&
+    typeof rawRetryAfter === "number" &&
+    Number.isFinite(rawRetryAfter) &&
+    rawRetryAfter >= 0
+      ? rawRetryAfter
+      : undefined;
+
+  return { isReauthRequired, isPermanent, retryDelayMs };
+}
+
+async function executeLeasedSyncJob(input: {
+  readonly workerId: string;
+  readonly job: MarketplaceSyncJob;
+  readonly tenantContext: TenantContext;
+  readonly executor: OrderSyncExecutor;
+  readonly label: "ORDER_SYNC" | "SHIPMENT_SYNC";
+  readonly heartbeatFn: typeof heartbeatSyncJob;
+  readonly completeFn: typeof completeSyncJob;
+  readonly failJobFn: typeof failSyncJob;
+  readonly deps: DispatcherDependencies;
+  readonly shutdownSignal?: AbortSignal;
+}): Promise<DispatchOutcome> {
+  const {
+    workerId,
+    job,
+    tenantContext,
+    executor,
+    label,
+    heartbeatFn,
+    completeFn,
+    failJobFn,
+    deps,
+    shutdownSignal,
+  } = input;
+
+  const abortController = new AbortController();
+  let leaseLost = false;
+  let timedOut = false;
+  let shuttingDown = false;
+
+  const onParentAbort = () => {
+    shuttingDown = true;
+    abortController.abort(new Error("Worker shutdown requested"));
+  };
+  if (shutdownSignal) {
+    if (shutdownSignal.aborted) {
+      onParentAbort();
+    } else {
+      shutdownSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
+  }
+
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true;
+    abortController.abort(new Error(`${label} HTTP request timed out`));
+  }, deps.httpTimeoutMs);
+  timeoutTimer.unref?.();
+
+  let heartbeatInFlight = false;
+  const heartbeatTimer = setInterval(() => {
+    if (abortController.signal.aborted || heartbeatInFlight) {
+      return;
+    }
+    heartbeatInFlight = true;
+    void heartbeatFn(tenantContext, {
+      syncJobId: job.id,
+      workerId,
+      leaseGeneration: job.leaseGeneration,
+      leaseDurationMs: deps.leaseDurationMs,
+    })
+      .catch((err) => {
+        if (isLeaseOrLockLossError(err)) {
+          leaseLost = true;
+          abortController.abort(new Error(`Lease lost during ${label} heartbeat`));
+        } else {
+          deps.logger.warn(`WORKER_${label}_HEARTBEAT_ERROR`, {
+            jobId: job.id,
+            error: err,
+          });
+        }
+      })
+      .finally(() => {
+        heartbeatInFlight = false;
+      });
+  }, deps.heartbeatIntervalMs);
+  heartbeatTimer.unref?.();
+
+  let resultPayload: Record<string, unknown>;
+  try {
+    resultPayload = await executor({
+      job,
+      tenantContext,
+      signal: abortController.signal,
+    });
+  } catch (err) {
+    clearInterval(heartbeatTimer);
+    clearTimeout(timeoutTimer);
+    shutdownSignal?.removeEventListener("abort", onParentAbort);
+
+    if (leaseLost || shuttingDown) {
+      return { status: "ABORTED_LEASE_OR_LOCK_LOST" };
+    }
+
+    const { isReauthRequired, isPermanent, retryDelayMs } = classifyDispatchError(err, timedOut);
+    const message = timedOut
+      ? `${label} exceeded ${deps.httpTimeoutMs}ms timeout`
+      : redactLogString(err instanceof Error ? err.message : String(err)) ||
+        `${label} execution failed`;
+
+    try {
+      await failJobFn(tenantContext, {
+        syncJobId: job.id,
+        workerId,
+        leaseGeneration: job.leaseGeneration,
+        retryable: !isPermanent,
+        retryDelayMs,
+        markAccountError: isReauthRequired,
+        errorMessage: message,
+      });
+    } catch {
+      // Ignore if lease was lost
+    }
+    return { status: isPermanent ? "FAILED_PERMANENT" : "FAILED_RETRYABLE" };
+  }
+
+  clearInterval(heartbeatTimer);
+  clearTimeout(timeoutTimer);
+  shutdownSignal?.removeEventListener("abort", onParentAbort);
+
+  if (leaseLost || abortController.signal.aborted) {
+    return { status: "ABORTED_LEASE_OR_LOCK_LOST" };
+  }
+
+  try {
+    await completeFn(tenantContext, {
+      syncJobId: job.id,
+      workerId,
+      leaseGeneration: job.leaseGeneration,
+      resultSummary: resultPayload,
+    });
+    return { status: "COMPLETED" };
+  } catch (err) {
+    if (isLeaseOrLockLossError(err)) {
+      return { status: "ABORTED_LEASE_OR_LOCK_LOST" };
+    }
+    try {
+      await failJobFn(tenantContext, {
+        syncJobId: job.id,
+        workerId,
+        leaseGeneration: job.leaseGeneration,
+        retryable: true,
+        errorMessage:
+          redactLogString(err instanceof Error ? err.message : String(err)) ||
+          `${label} completion failed`,
+      });
+    } catch {
+      // Ignore
+    }
+    return { status: "FAILED_RETRYABLE" };
+  }
 }
 
 export async function dispatchClaimedSyncJob(
@@ -189,134 +384,33 @@ export async function dispatchClaimedSyncJob(
     deps.completeTokenRefresh ?? completeTokenRefreshJobAndCredentialInternal;
 
   if (isSupportedOrderSync && orderSyncExecutor) {
-    const abortController = new AbortController();
-    let leaseLost = false;
-    let timedOut = false;
-    let shuttingDown = false;
+    return executeLeasedSyncJob({
+      workerId,
+      job,
+      tenantContext,
+      executor: orderSyncExecutor,
+      label: "ORDER_SYNC",
+      heartbeatFn: deps.heartbeatOrderSync ?? heartbeatSyncJob,
+      completeFn: deps.completeOrderSync ?? completeSyncJob,
+      failJobFn,
+      deps,
+      shutdownSignal,
+    });
+  }
 
-    const onParentAbort = () => {
-      shuttingDown = true;
-      abortController.abort(new Error("Worker shutdown requested"));
-    };
-    if (shutdownSignal) {
-      if (shutdownSignal.aborted) {
-        onParentAbort();
-      } else {
-        shutdownSignal.addEventListener("abort", onParentAbort, { once: true });
-      }
-    }
-
-    const timeoutTimer = setTimeout(() => {
-      timedOut = true;
-      abortController.abort(new Error("Order sync HTTP request timed out"));
-    }, deps.httpTimeoutMs);
-    timeoutTimer.unref?.();
-
-    let heartbeatInFlight = false;
-    const heartbeatTimer = setInterval(() => {
-      if (abortController.signal.aborted || heartbeatInFlight) {
-        return;
-      }
-      heartbeatInFlight = true;
-      const heartbeatOrderFn = deps.heartbeatOrderSync ?? heartbeatSyncJob;
-      void heartbeatOrderFn(tenantContext, {
-        syncJobId: job.id,
-        workerId,
-        leaseGeneration: job.leaseGeneration,
-        leaseDurationMs: deps.leaseDurationMs,
-      })
-        .catch((err) => {
-          if (isLeaseOrLockLossError(err)) {
-            leaseLost = true;
-            abortController.abort(new Error("Lease lost during ORDER_SYNC heartbeat"));
-          } else {
-            deps.logger.warn("WORKER_ORDER_SYNC_HEARTBEAT_ERROR", {
-              jobId: job.id,
-              error: err,
-            });
-          }
-        })
-        .finally(() => {
-          heartbeatInFlight = false;
-        });
-    }, deps.heartbeatIntervalMs);
-    heartbeatTimer.unref?.();
-
-    let resultPayload: Record<string, unknown>;
-    try {
-      resultPayload = await orderSyncExecutor({
-        job,
-        tenantContext,
-        signal: abortController.signal,
-      });
-    } catch (err) {
-      clearInterval(heartbeatTimer);
-      clearTimeout(timeoutTimer);
-      shutdownSignal?.removeEventListener("abort", onParentAbort);
-
-      if (leaseLost || shuttingDown) {
-        return { status: "ABORTED_LEASE_OR_LOCK_LOST" };
-      }
-
-      const isReauthRequired =
-        err instanceof DomainConflictError && err.reason === "REAUTH_REQUIRED";
-      const isPermanent =
-        !timedOut && (err instanceof PermanentAmazonSyncError || isReauthRequired);
-      const message = timedOut
-        ? `Order sync exceeded ${deps.httpTimeoutMs}ms timeout`
-        : redactLogString(err instanceof Error ? err.message : String(err)) ||
-          "Order sync execution failed";
-
-      try {
-        await failJobFn(tenantContext, {
-          syncJobId: job.id,
-          workerId,
-          leaseGeneration: job.leaseGeneration,
-          retryable: !isPermanent,
-          errorMessage: message,
-        });
-      } catch {
-        // Ignore if lease was lost
-      }
-      return { status: isPermanent ? "FAILED_PERMANENT" : "FAILED_RETRYABLE" };
-    }
-
-    clearInterval(heartbeatTimer);
-    clearTimeout(timeoutTimer);
-    shutdownSignal?.removeEventListener("abort", onParentAbort);
-
-    if (leaseLost || abortController.signal.aborted) {
-      return { status: "ABORTED_LEASE_OR_LOCK_LOST" };
-    }
-
-    try {
-      const completeOrderFn = deps.completeOrderSync ?? completeSyncJob;
-      await completeOrderFn(tenantContext, {
-        syncJobId: job.id,
-        workerId,
-        leaseGeneration: job.leaseGeneration,
-        resultSummary: resultPayload,
-      });
-      return { status: "COMPLETED" };
-    } catch (err) {
-      if (isLeaseOrLockLossError(err)) {
-        return { status: "ABORTED_LEASE_OR_LOCK_LOST" };
-      }
-      try {
-        await failJobFn(tenantContext, {
-          syncJobId: job.id,
-          workerId,
-          leaseGeneration: job.leaseGeneration,
-          retryable: true,
-          errorMessage:
-            redactLogString(err instanceof Error ? err.message : String(err)) ||
-            "Order sync completion failed",
-        });
-      } catch {
-        // Ignore
-      }
-      return { status: "FAILED_RETRYABLE" };
-    }
+  if (isSupportedShipmentSync && deps.shipmentSyncExecutor) {
+    return executeLeasedSyncJob({
+      workerId,
+      job,
+      tenantContext,
+      executor: deps.shipmentSyncExecutor,
+      label: "SHIPMENT_SYNC",
+      heartbeatFn: deps.heartbeatShipmentSync ?? deps.heartbeatOrderSync ?? heartbeatSyncJob,
+      completeFn: deps.completeShipmentSync ?? deps.completeOrderSync ?? completeSyncJob,
+      failJobFn,
+      deps,
+      shutdownSignal,
+    });
   }
 
   const lockOwner = `worker:${workerId}:job:${job.id}:gen:${job.leaseGeneration}`;
@@ -454,30 +548,11 @@ export async function dispatchClaimedSyncJob(
 
   let executionResult: TokenRefreshExecutionResult;
   try {
-    if (job.jobType === "ORDER_SYNC" && orderSyncExecutor) {
-      const payload = await orderSyncExecutor({
-        job,
-        tenantContext,
-        signal: abortController.signal,
-      });
-      executionResult = { payload };
-    } else if (job.jobType === "SHIPMENT_SYNC") {
-      if (!deps.shipmentSyncExecutor) {
-        throw new Error("SHIPMENT_SYNC executor is not configured.");
-      }
-      const payload = await deps.shipmentSyncExecutor({
-        job,
-        tenantContext,
-        signal: abortController.signal,
-      });
-      executionResult = { payload };
-    } else {
-      executionResult = await tokenRefreshExecutor!({
-        job,
-        tenantContext,
-        signal: abortController.signal,
-      });
-    }
+    executionResult = await tokenRefreshExecutor!({
+      job,
+      tenantContext,
+      signal: abortController.signal,
+    });
   } catch (err) {
     clearInterval(heartbeatTimer);
     clearTimeout(timeoutTimer);
@@ -500,7 +575,7 @@ export async function dispatchClaimedSyncJob(
       return { status: "ABORTED_LEASE_OR_LOCK_LOST" };
     }
 
-    const isPermanent = !timedOut && err instanceof PermanentTokenRefreshError;
+    const { isReauthRequired, isPermanent, retryDelayMs } = classifyDispatchError(err, timedOut);
     const message = timedOut
       ? `Token refresh HTTP request exceeded ${deps.httpTimeoutMs}ms timeout`
       : redactLogString(err instanceof Error ? err.message : String(err)) ||
@@ -512,6 +587,8 @@ export async function dispatchClaimedSyncJob(
         workerId,
         leaseGeneration: job.leaseGeneration,
         retryable: !isPermanent,
+        retryDelayMs,
+        markAccountError: isReauthRequired,
         errorMessage: message,
       });
     } catch {

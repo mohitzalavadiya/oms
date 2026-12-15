@@ -23,11 +23,17 @@ export function AmazonEasyShipPanel({
   const [lengthCm, setLengthCm] = useState("20");
   const [widthCm, setWidthCm] = useState("15");
   const [heightCm, setHeightCm] = useState("10");
-  const [weightGrams, setWeightGrams] = useState("500");
+  const [weightKg, setWeightKg] = useState("0.500");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const isScheduled = scheduleState === "SUCCEEDED" && Boolean(externalShipmentId);
+  const isProcessing =
+    documentState === "CLAIMED" ||
+    documentState === "FEED_SUBMITTED" ||
+    documentState === "POLLING";
+  const isExpired = documentState === "EXPIRED_DELETED";
+  const isFailed = documentState === "FAILED_PERMANENT";
   const canDownload = documentState === "DOCUMENT_AVAILABLE" && Boolean(documentId);
 
   async function handleRequestLabel() {
@@ -112,13 +118,14 @@ export function AmazonEasyShipPanel({
             />
           </label>
           <label className="text-xs font-medium text-slate-700">
-            Weight (g)
+            Weight (kg)
             <input
               type="number"
-              min="1"
-              step="1"
-              value={weightGrams}
-              onChange={(e) => setWeightGrams(e.target.value)}
+              min="0.011"
+              max="22"
+              step="0.001"
+              value={weightKg}
+              onChange={(e) => setWeightKg(e.target.value)}
               className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
             />
           </label>
@@ -127,8 +134,14 @@ export function AmazonEasyShipPanel({
 
       {isScheduled && (
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="button" onClick={handleRequestLabel} disabled={busy}>
-            {busy ? "Requesting..." : "Request Shipping Label"}
+          <Button type="button" onClick={handleRequestLabel} disabled={busy || isProcessing}>
+            {busy
+              ? "Requesting..."
+              : isProcessing
+                ? "Processing Label..."
+                : isFailed || isExpired
+                  ? "Retry Shipping Label"
+                  : "Request Shipping Label"}
           </Button>
           {canDownload && (
             <a
@@ -137,6 +150,16 @@ export function AmazonEasyShipPanel({
             >
               Download Shipping Label
             </a>
+          )}
+          {isExpired && (
+            <span className="text-xs font-medium text-amber-700">
+              Shipping label expired. Request a new label.
+            </span>
+          )}
+          {isFailed && (
+            <span className="text-xs font-medium text-rose-700">
+              Shipping label generation failed. You may retry.
+            </span>
           )}
         </div>
       )}

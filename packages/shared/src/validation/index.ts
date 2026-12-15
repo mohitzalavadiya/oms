@@ -1015,6 +1015,7 @@ export const failSyncJobSchema = createStrictDtoSchema({
   errorMessage: Yup.string().trim().required("errorMessage is required").min(1).max(1000),
   retryable: Yup.boolean().optional(),
   retryDelayMs: boundedPositiveIntField("retryDelayMs", 0, 86_400_000).optional(),
+  markAccountError: Yup.boolean().optional(),
 });
 
 export const expireExhaustedSyncJobsSchema = createStrictDtoSchema({

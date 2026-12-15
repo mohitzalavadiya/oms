@@ -40,18 +40,18 @@ test("Phase 3.7 Batch 3 — Easy Ship Documents (Feeds API v2021-06-30)", async 
       if (init?.method === "PUT" && url === "https://s3.example.com/upload") {
         return new Response(null, { status: 200 });
       }
-      if (init?.method === "GET" && url === "https://s3.example.com/download") {
+      if (init?.method === "GET" && url === "https://tortuga-prod-eu.s3-eu-west-1.amazonaws.com/download") {
         return new Response(new Uint8Array([37, 80, 68, 70]), { status: 200 });
       }
       return new Response("Forbidden", { status: 403 });
     };
 
     await uploadFeedDocumentContent("https://s3.example.com/upload", "<xml/>", { fetchImpl: mockFetch });
-    const bytes = await downloadFeedDocumentBytes("https://s3.example.com/download", { fetchImpl: mockFetch });
+    const bytes = await downloadFeedDocumentBytes("https://tortuga-prod-eu.s3-eu-west-1.amazonaws.com/download", { fetchImpl: mockFetch });
     assert.deepEqual(Array.from(bytes), [37, 80, 68, 70]);
 
     await assert.rejects(
-      () => downloadFeedDocumentBytes("https://s3.example.com/forbidden", { fetchImpl: mockFetch }),
+      () => downloadFeedDocumentBytes("https://tortuga-prod-eu.s3-eu-west-1.amazonaws.com/forbidden", { fetchImpl: mockFetch }),
       (err) => err instanceof AmazonEasyShipApiError && err.status === 403 && err.retryable === false
     );
   });

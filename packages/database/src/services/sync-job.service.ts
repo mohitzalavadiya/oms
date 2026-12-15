@@ -1034,15 +1034,29 @@ export async function failSyncJob(
 
         const updated = updatedRows[0]!;
         if (!willRetry) {
-          await tx.marketplaceAccount.update({
-            where: {
-              workspaceId_id: {
+          if (dto.markAccountError === true) {
+            await tx.marketplaceAccount.updateMany({
+              where: {
                 workspaceId: tenantCtx.workspaceId,
                 id: updated.marketplaceAccountId,
+                status: { not: "DISCONNECTED" },
               },
-            },
-            data: { lastError: sanitizedError },
-          });
+              data: {
+                status: "ERROR",
+                lastError: sanitizedError,
+              },
+            });
+          } else {
+            await tx.marketplaceAccount.update({
+              where: {
+                workspaceId_id: {
+                  workspaceId: tenantCtx.workspaceId,
+                  id: updated.marketplaceAccountId,
+                },
+              },
+              data: { lastError: sanitizedError },
+            });
+          }
         }
 
         await recordServiceAuditEvent(tx, {
