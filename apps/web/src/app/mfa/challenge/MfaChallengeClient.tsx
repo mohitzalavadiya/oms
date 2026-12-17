@@ -32,7 +32,11 @@ export default function MfaChallengeClient() {
         const res = await getMfaOverviewAction();
         if (!active) return;
         if (!res.ok || !res.overview) {
-          router.replace("/login");
+          if (res.error === "Authentication required.") {
+            router.replace("/login?authChecked=1");
+          } else {
+            setError(res.error || "Unable to load two-factor authentication challenge.");
+          }
           return;
         }
         if (res.overview.verifiedTotpFactors.length === 0) {
