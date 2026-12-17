@@ -7,7 +7,7 @@ import {
   INACTIVITY_COOKIE_NAME,
   INACTIVITY_COOKIE_OPTIONS,
 } from "@/lib/auth/inactivity";
-import { resolveAuthenticatedAuthPageRedirectTarget } from "@/lib/auth/proxy-handler";
+import { copyResponseCookies } from "@/lib/auth/proxy-cookies";
 import {
   AMAZON_BROWSER_BIND_COOKIE_NAME,
   AMAZON_PENDING_AUTH_COOKIE_NAME,
@@ -44,8 +44,13 @@ export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
 
   // Cron API routes enforce their own Bearer / x-cron-secret verification;
-  // /auth/callback performs Supabase PKCE exchange before a session cookie exists.
-  if (pathname.startsWith("/api/") || pathname === "/auth/callback") {
+  // /auth/callback performs Supabase PKCE exchange before a session cookie exists;
+  // /auth/redirect performs DB-backed role redirect in the App Router Node runtime.
+  if (
+    pathname.startsWith("/api/") ||
+    pathname === "/auth/callback" ||
+    pathname === "/auth/redirect"
+  ) {
     return NextResponse.next({ request });
   }
 
@@ -127,7 +132,10 @@ export async function proxy(request: NextRequest) {
           sanitizeInternalRedirectPath(`${pathname}${request.nextUrl.search}`, "/")
         );
       }
-      const response = NextResponse.redirect(redirectUrl);
+      const response = copyResponseCookies(
+        supabaseResponse,
+        NextResponse.redirect(redirectUrl)
+      );
       response.cookies.delete(INACTIVITY_COOKIE_NAME);
       return response;
     }
@@ -156,7 +164,7 @@ export async function proxy(request: NextRequest) {
       "redirectTo",
       sanitizeInternalRedirectPath(`${pathname}${request.nextUrl.search}`, "/")
     );
-    return NextResponse.redirect(redirectUrl);
+    return copyResponseCookies(supabaseResponse, NextResponse.redirect(redirectUrl));
   }
 
   let pendingAmazonCookieToken: string | null = null;
@@ -169,7 +177,10 @@ export async function proxy(request: NextRequest) {
         errUrl.pathname = "/login";
         errUrl.search = "";
         errUrl.searchParams.set("error", amazonValidation.errorCode);
-        const errRes = NextResponse.redirect(errUrl);
+        const errRes = copyResponseCookies(
+          supabaseResponse,
+          NextResponse.redirect(errUrl)
+        );
         errRes.cookies.delete(AMAZON_PENDING_AUTH_COOKIE_NAME);
         errRes.cookies.delete(AMAZON_BROWSER_BIND_COOKIE_NAME);
         return applyOAuthReferrerPolicy(pathname, errRes);
@@ -187,7 +198,10 @@ export async function proxy(request: NextRequest) {
         errUrl.pathname = "/login";
         errUrl.search = "";
         errUrl.searchParams.set("error", "amazon_oauth_unavailable");
-        const errRes = NextResponse.redirect(errUrl);
+        const errRes = copyResponseCookies(
+          supabaseResponse,
+          NextResponse.redirect(errUrl)
+        );
         errRes.cookies.delete(AMAZON_PENDING_AUTH_COOKIE_NAME);
         errRes.cookies.delete(AMAZON_BROWSER_BIND_COOKIE_NAME);
         return applyOAuthReferrerPolicy(pathname, errRes);
@@ -214,38 +228,31 @@ export async function proxy(request: NextRequest) {
     (request.method === "GET" || request.method === "HEAD") &&
     !request.headers.has("next-action");
 
-  // If user is already authenticated and visits login/registration pages (never redirect Server Action POSTs)
-  if (user && isAuthPage && isNavigationGet) {
-    const destination = await resolveAuthenticatedAuthPageRedirectTarget(
-      user.id,
-      request.nextUrl.searchParams.get("redirectTo")
-    );
-    if (pendingAmazonCookieToken) {
-      const continueUrl = request.nextUrl.clone();
-      if (destination && destination.startsWith("/settings/account")) {
-        const parsedTarget = new URL(destination, request.nextUrl.origin);
-        continueUrl.pathname = parsedTarget.pathname;
-        continueUrl.search = parsedTarget.search;
-        continueUrl.searchParams.set("next", "/api/integrations/amazon/login-uri/continue");
-      } else {
-        continueUrl.pathname = "/api/integrations/amazon/login-uri/continue";
-        continueUrl.search = "";
-      }
-      return applyOAuthReferrerPolicy(
-        pathname,
-        attachPendingCookie(NextResponse.redirect(continueUrl))
+  // If user is already authenticated and visits login/registration pages (never redirect Server Action POSTs).
+  // Delegate role/workspace DB lookup to /auth/redirect (App Router Node runtime) so Proxy stays DB-free.
+  const skipAuthRedirect =
+    request.nextUrl.searchParams.get("authChecked") === "1" ||
+    request.nextUrl.searchParams.has("error");
+
+  if (user && isAuthPage && isNavigationGet && !skipAuthRedirect) {
+    const redirectUrl = request.nextUrl.clone();
+    redirectUrl.pathname = "/auth/redirect";
+    redirectUrl.search = "";
+    const requestedRedirectTo = request.nextUrl.searchParams.get("redirectTo");
+    if (requestedRedirectTo) {
+      redirectUrl.searchParams.set(
+        "redirectTo",
+        sanitizeInternalRedirectPath(requestedRedirectTo, "/")
       );
     }
-    if (destination) {
-      const parsedTarget = new URL(destination, request.nextUrl.origin);
-      const redirectUrl = request.nextUrl.clone();
-      redirectUrl.pathname = parsedTarget.pathname;
-      redirectUrl.search = parsedTarget.search;
-      return applyOAuthReferrerPolicy(pathname, NextResponse.redirect(redirectUrl));
+    if (pendingAmazonCookieToken) {
+      redirectUrl.searchParams.set("amazonContinue", "1");
     }
     return applyOAuthReferrerPolicy(
-      request.nextUrl.pathname,
-      attachPendingCookie(supabaseResponse)
+      pathname,
+      attachPendingCookie(
+        copyResponseCookies(supabaseResponse, NextResponse.redirect(redirectUrl))
+      )
     );
   }
 
@@ -264,6 +271,6 @@ export const config = {
      * - favicon.ico (favicon file)
      * - public assets (.svg, .png, etc.)
      */
-    "/((?!_next/static|_next/image|favicon.ico|api/|auth/callback|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|api/|auth/callback|auth/redirect|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import {
   consumePendingAmazonAuthNonce,
+  ContextAuthorizationError,
   DomainConflictError,
   initiateAmazonOAuth,
 } from "@oms/database";
@@ -32,7 +33,38 @@ function clearPendingCookies(res: NextResponse): NextResponse {
 export async function GET(request: Request) {
   const cookieStore = await cookies();
   const allCookies = cookieStore.getAll();
-  const auth = await authenticateSessionTenantContext({ cookies: allCookies });
+
+  let auth: Awaited<ReturnType<typeof authenticateSessionTenantContext>>;
+  try {
+    auth = await authenticateSessionTenantContext({ cookies: allCookies });
+  } catch (err) {
+    if (err instanceof ContextAuthorizationError) {
+      if (err.code === "MFA_REQUIRED") {
+        // Preserve pending Amazon cookies and nonce until AAL2 verification completes.
+        const mfaUrl = new URL("/mfa/challenge", request.url);
+        mfaUrl.searchParams.set("next", "/api/integrations/amazon/login-uri/continue");
+        return withSecurityHeaders(NextResponse.redirect(mfaUrl, 302));
+      }
+      if (err.code === "FORBIDDEN_ROLE") {
+        const adminUrl = new URL("/admin", request.url);
+        adminUrl.searchParams.set("error", "forbidden");
+        return withSecurityHeaders(clearPendingCookies(NextResponse.redirect(adminUrl, 302)));
+      }
+      if (err.code === "ACCOUNT_SUSPENDED") {
+        const loginUrl = new URL("/login", request.url);
+        loginUrl.searchParams.set("error", "account_suspended");
+        return withSecurityHeaders(clearPendingCookies(NextResponse.redirect(loginUrl, 302)));
+      }
+      if (err.code === "WORKSPACE_NOT_PROVISIONED") {
+        const loginUrl = new URL("/login", request.url);
+        loginUrl.searchParams.set("error", "incomplete_provisioning");
+        return withSecurityHeaders(clearPendingCookies(NextResponse.redirect(loginUrl, 302)));
+      }
+    }
+    const loginUrl = new URL("/login", request.url);
+    loginUrl.searchParams.set("error", "forbidden");
+    return withSecurityHeaders(clearPendingCookies(NextResponse.redirect(loginUrl, 302)));
+  }
 
   if (!auth.tenantContext) {
     const loginUrl = new URL("/login", request.url);

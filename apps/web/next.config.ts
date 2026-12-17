@@ -9,6 +9,9 @@ const nextConfig: NextConfig = {
   /* config options here */
   agentRules: false,
   poweredByHeader: false,
+  outputFileTracingIncludes: {
+    "**": ["../../certs/prod-ca-2021.crt"],
+  },
   async headers() {
     return [
       {

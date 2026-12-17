@@ -211,4 +211,153 @@ test("Amazon Login URI Security Remediation — Runtime Tests", async (t) => {
       else process.env.CREDENTIAL_ENCRYPTION_KEY = prevEnc;
     }
   });
+
+  await t.test("7. Amazon login-uri/continue handles AAL1 MFA_REQUIRED, role/account failures, browser binding, and AAL2 completion", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const ts = (await import("typescript")).default;
+    const { pathToFileURL } = await import("node:url");
+
+    const prevSecret = process.env.SESSION_INACTIVITY_SECRET;
+    process.env.SESSION_INACTIVITY_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oms-amz-continue-"));
+    try {
+      const state = {
+        cookies: [],
+        authResult: null,
+        authError: null,
+        consumedNonces: [],
+        oauthCalls: [],
+      };
+      globalThis.__AMZ_CONTINUE_TEST__ = state;
+
+      const {
+        generatePendingBrowserBinding,
+        sealPendingAmazonAuthCookie,
+        AMAZON_PENDING_AUTH_COOKIE_NAME,
+        AMAZON_BROWSER_BIND_COOKIE_NAME,
+      } = await import("../../../../apps/web/src/lib/integrations/amazon-login-uri.ts");
+
+      const stubsPath = path.join(tmpDir, "stubs.mjs");
+      fs.writeFileSync(
+        stubsPath,
+        `
+        import { ContextAuthorizationError, DomainConflictError } from ${JSON.stringify(pathToFileURL(path.resolve(process.cwd(), "packages/database/dist/index.js")).href)};
+        export { ContextAuthorizationError, DomainConflictError };
+        export async function cookies() {
+          return {
+            getAll: () => globalThis.__AMZ_CONTINUE_TEST__.cookies,
+            get: (name) => globalThis.__AMZ_CONTINUE_TEST__.cookies.find((c) => c.name === name),
+          };
+        }
+        export async function authenticateSessionTenantContext() {
+          if (globalThis.__AMZ_CONTINUE_TEST__.authError) {
+            throw globalThis.__AMZ_CONTINUE_TEST__.authError;
+          }
+          return globalThis.__AMZ_CONTINUE_TEST__.authResult;
+        }
+        export async function consumePendingAmazonAuthNonce(_ctx, input) {
+          globalThis.__AMZ_CONTINUE_TEST__.consumedNonces.push(input);
+        }
+        export async function initiateAmazonOAuth(_ctx, input) {
+          globalThis.__AMZ_CONTINUE_TEST__.oauthCalls.push(input);
+          return { state: "oauth_state_123" };
+        }
+        `,
+        "utf8"
+      );
+      const stubsUrl = pathToFileURL(stubsPath).href;
+      const amzUriUrl = pathToFileURL(path.resolve(process.cwd(), "apps/web/src/lib/integrations/amazon-login-uri.ts")).href;
+
+      let src = fs.readFileSync(
+        path.resolve(process.cwd(), "apps/web/src/app/api/integrations/amazon/login-uri/continue/route.ts"),
+        "utf8"
+      );
+      const nextServerUrl = pathToFileURL(path.resolve(process.cwd(), "node_modules/next/server.js")).href;
+      src = src
+        .replace('"next/headers"', JSON.stringify(stubsUrl))
+        .replace('"next/server"', JSON.stringify(nextServerUrl))
+        .replace('"@oms/database"', JSON.stringify(stubsUrl))
+        .replace('"@oms/database/server-auth"', JSON.stringify(stubsUrl))
+        .replace('"@/lib/integrations/amazon-login-uri"', JSON.stringify(amzUriUrl));
+
+      const js = ts.transpileModule(src, {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      }).outputText;
+      const routePath = path.join(tmpDir, "route.mjs");
+      fs.writeFileSync(routePath, js, "utf8");
+      const { GET } = await import(pathToFileURL(routePath).href);
+      const { ContextAuthorizationError } = await import("../../../../packages/database/dist/index.js");
+
+      const binding = generatePendingBrowserBinding();
+      const sealed = sealPendingAmazonAuthCookie({
+        amazonCallbackUri: "https://sellercentral.amazon.in/apps/authorize/confirm",
+        amazonState: "amz_state_1",
+        sellingPartnerId: "A1SELLER",
+        version: "beta",
+        browserBindingHash: binding.browserBindingHash,
+      });
+
+      // 1. AAL1 Business Owner -> redirected to /mfa/challenge without consuming nonce or clearing cookies
+      state.cookies = [
+        { name: AMAZON_PENDING_AUTH_COOKIE_NAME, value: sealed },
+        { name: AMAZON_BROWSER_BIND_COOKIE_NAME, value: binding.browserBindingSecret },
+      ];
+      state.authError = new ContextAuthorizationError("MFA_REQUIRED", "AAL2 required", 403);
+      const mfaRes = await GET(new Request("https://app.sellooms.in/api/integrations/amazon/login-uri/continue"));
+      assert.equal(mfaRes.status, 302);
+      assert.equal(
+        mfaRes.headers.get("location"),
+        "https://app.sellooms.in/mfa/challenge?next=%2Fapi%2Fintegrations%2Famazon%2Flogin-uri%2Fcontinue"
+      );
+      assert.equal(mfaRes.headers.get("referrer-policy"), "no-referrer");
+      assert.equal(mfaRes.headers.get("cache-control"), "no-store");
+      assert.equal(mfaRes.headers.getSetCookie().length, 0);
+      assert.equal(state.consumedNonces.length, 0);
+
+      // 2. Platform Admin -> /admin?error=forbidden + clears pending cookies
+      state.authError = new ContextAuthorizationError("FORBIDDEN_ROLE", "Admin forbidden", 403);
+      const adminRes = await GET(new Request("https://app.sellooms.in/api/integrations/amazon/login-uri/continue"));
+      assert.equal(adminRes.status, 302);
+      assert.equal(adminRes.headers.get("location"), "https://app.sellooms.in/admin?error=forbidden");
+      assert.ok(adminRes.headers.getSetCookie().some((h) => h.includes(`${AMAZON_PENDING_AUTH_COOKIE_NAME}=;`)));
+
+      // 3. Suspended account -> /login?error=account_suspended
+      state.authError = new ContextAuthorizationError("ACCOUNT_SUSPENDED", "Suspended", 403);
+      const suspRes = await GET(new Request("https://app.sellooms.in/api/integrations/amazon/login-uri/continue"));
+      assert.equal(suspRes.headers.get("location"), "https://app.sellooms.in/login?error=account_suspended");
+
+      // 4. Mismatched browser binding at AAL2 -> rejected without consuming nonce
+      state.authError = null;
+      state.authResult = { tenantContext: { workspaceId: "ws_1", actorId: "usr_1" } };
+      state.cookies = [
+        { name: AMAZON_PENDING_AUTH_COOKIE_NAME, value: sealed },
+        { name: AMAZON_BROWSER_BIND_COOKIE_NAME, value: "wrong-browser-secret" },
+      ];
+      const badBindRes = await GET(new Request("https://app.sellooms.in/api/integrations/amazon/login-uri/continue"));
+      assert.equal(
+        badBindRes.headers.get("location"),
+        "https://app.sellooms.in/integrations/amazon?oauth_error=AMAZON_PENDING_FLOW_EXPIRED"
+      );
+      assert.equal(state.consumedNonces.length, 0);
+
+      // 5. AAL2 Business Owner with valid binding -> consumes nonce & redirects to Amazon callback
+      state.cookies = [
+        { name: AMAZON_PENDING_AUTH_COOKIE_NAME, value: sealed },
+        { name: AMAZON_BROWSER_BIND_COOKIE_NAME, value: binding.browserBindingSecret },
+      ];
+      const okRes = await GET(new Request("https://app.sellooms.in/api/integrations/amazon/login-uri/continue"));
+      assert.equal(okRes.status, 302);
+      assert.ok(okRes.headers.get("location")?.startsWith("https://sellercentral.amazon.in/apps/authorize/confirm"));
+      assert.equal(state.consumedNonces.length, 1);
+      assert.equal(state.oauthCalls.length, 1);
+    } finally {
+      delete globalThis.__AMZ_CONTINUE_TEST__;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      if (prevSecret === undefined) delete process.env.SESSION_INACTIVITY_SECRET;
+      else process.env.SESSION_INACTIVITY_SECRET = prevSecret;
+    }
+  });
 });

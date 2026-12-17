@@ -832,5 +832,14 @@ test("Phase 3.3 Batch 2 — Internal Worker & Cross-Tenant Job Execution Unit Su
     } finally {
       process.chdir(originalCwd);
     }
+
+    // 6. Next.js config includes certs/prod-ca-2021.crt in outputFileTracingIncludes
+    const nextConfigSrc = fs.readFileSync(path.join(rootDir, "apps/web/next.config.ts"), "utf8");
+    assert.match(nextConfigSrc, /outputFileTracingIncludes\s*:/);
+    const certIncludeMatch = nextConfigSrc.match(/["']([^"']*certs\/prod-ca-2021\.crt)["']/);
+    assert.ok(certIncludeMatch, "next.config.ts must include certs/prod-ca-2021.crt in outputFileTracingIncludes");
+    const resolvedIncludedCert = path.resolve(rootDir, "apps/web", certIncludeMatch[1]).replace(/\\/g, "/");
+    assert.equal(resolvedIncludedCert, resolvedPath);
+    assert.ok(fs.existsSync(resolvedIncludedCert), "Resolved included CA certificate must exist at monorepo root");
   });
 });
