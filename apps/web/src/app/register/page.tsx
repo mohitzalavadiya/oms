@@ -53,10 +53,10 @@ export default function RegisterPage() {
       try {
         const result = await registerAction(values);
         if (result.success) {
-          toast.success("Workspace provisioned!", {
-            description: "Redirecting to your new OMS dashboard...",
+          toast.success("Account created!", {
+            description: result.message || "Continue to verify your email and set up 2FA.",
           });
-          router.push(result.redirectUrl || "/");
+          router.push(result.redirectUrl || "/verify-email");
           router.refresh();
         } else {
           setServerError(result.error || "Registration failed. Please check your details.");
@@ -80,6 +80,7 @@ export default function RegisterPage() {
 
   return (
     <AuthLayout
+      stepLabel="Step 1 of 3 — Business Owner Signup"
       title="Create your business workspace"
       subtitle="Register as Business Owner to manage orders across Amazon, Flipkart, and Meesho"
       maxWidth="lg"

@@ -81,6 +81,7 @@ export interface MfaHandlerDeps {
     error: { message?: string; code?: string } | null;
   }>;
   refreshInactivityStamp: (supabaseUserId: string) => Promise<void>;
+  canEnrollInitialBusinessOwnerMfa?: (actor: MfaSessionActor) => Promise<boolean>;
   revalidateSecurityPaths: () => Promise<void> | void;
   logAuditEvent: (input: {
     actorId: string;
@@ -150,6 +151,13 @@ export async function executeGetMfaOverview(deps: MfaHandlerDeps): Promise<MfaOv
     return { ok: false, error: "Authentication required." };
   }
 
+  if (actor.role !== "PLATFORM_ADMIN") {
+    return {
+      ok: false,
+      error: "Business Owner accounts cannot remove mandatory two-factor authentication.",
+    };
+  }
+
   const [aal, factors] = await Promise.all([deps.getAssuranceLevel(), deps.listFactors()]);
   if (aal.error) {
     return { ok: false, error: "Unable to verify MFA assurance level." };
@@ -177,6 +185,41 @@ export async function executeEnrollTotp(
   const actor = await deps.getActor();
   if (!actor) {
     return { ok: false, error: "Authentication required." };
+  }
+
+  // Inspect assurance level and existing factors (fail closed on provider error).
+  const [existingFactors, aal] = await Promise.all([
+    deps.listFactors(),
+    deps.getAssuranceLevel(),
+  ]);
+  if (existingFactors.error || aal.error) {
+    return {
+      ok: false,
+      error: "Unable to verify existing authenticator status before enrollment.",
+    };
+  }
+
+  const { verified, unverified } = normalizeTotpFactorList(existingFactors.all);
+  if (actor.role !== "PLATFORM_ADMIN") {
+    if (aal.currentLevel === "aal2" || verified.length > 0) {
+      return {
+        ok: false,
+        error: "Business Owner accounts cannot enroll additional authenticator factors.",
+      };
+    }
+    if (deps.canEnrollInitialBusinessOwnerMfa) {
+      const eligible = await deps.canEnrollInitialBusinessOwnerMfa(actor);
+      if (!eligible) {
+        return {
+          ok: false,
+          error: "Initial two-factor authentication enrollment is only permitted during first-time account onboarding.",
+        };
+      }
+    }
+  }
+
+  for (const stale of unverified) {
+    await deps.unenrollFactor(stale.id);
   }
 
   const friendlyName = (rawFriendlyName || "SelloOMS Authenticator").trim().slice(0, 64) || "SelloOMS Authenticator";
@@ -219,6 +262,13 @@ export async function executeVerifyTotp(
     return { ok: false, error: "Authentication required." };
   }
 
+  if (actor.role !== "PLATFORM_ADMIN") {
+    return {
+      ok: false,
+      error: "Business Owner accounts cannot remove mandatory two-factor authentication.",
+    };
+  }
+
   const factorId = typeof input.factorId === "string" ? input.factorId.trim() : "";
   const normalizedCode = typeof input.code === "string" ? input.code.replace(/\s+/g, "") : "";
 
@@ -231,6 +281,10 @@ export async function executeVerifyTotp(
 
   const verified = await deps.challengeAndVerifyTotp(factorId, normalizedCode);
   if (verified.error) {
+    console.error("[MFA Challenge/Verify Provider Error]", {
+      code: verified.error.code ?? null,
+      message: verified.error.message ?? null,
+    });
     return { ok: false, error: "Invalid TOTP verification code. Please check your authenticator app and try again." };
   }
 
@@ -252,14 +306,18 @@ export async function executeVerifyTotp(
   await deps.revalidateSecurityPaths();
 
   // Strictly log ONLY factorId; never log the TOTP code.
-  await deps.logAuditEvent({
-    actorId: actor.userId,
-    workspaceId: actor.workspaceId,
-    action: "MFA_TOTP_VERIFIED",
-    resource: "User",
-    resourceId: actor.userId,
-    metadata: { factorId },
-  });
+  try {
+    await deps.logAuditEvent({
+      actorId: actor.userId,
+      workspaceId: actor.workspaceId,
+      action: "MFA_TOTP_VERIFIED",
+      resource: "User",
+      resourceId: actor.userId,
+      metadata: { factorId },
+    });
+  } catch (auditErr) {
+    console.warn("[MFA Audit Error]", auditErr instanceof Error ? auditErr.message : "Audit log failed");
+  }
 
   return {
     ok: true,
@@ -275,6 +333,13 @@ export async function executeUnenrollTotp(
   const actor = await deps.getActor();
   if (!actor) {
     return { ok: false, error: "Authentication required." };
+  }
+
+  if (actor.role !== "PLATFORM_ADMIN") {
+    return {
+      ok: false,
+      error: "Business Owner accounts cannot remove mandatory two-factor authentication.",
+    };
   }
 
   const factorId = typeof input.factorId === "string" ? input.factorId.trim() : "";

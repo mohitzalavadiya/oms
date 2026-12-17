@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { cookies, headers } from "next/headers";
 import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
-import { requireAuth, type UserSession } from "@/lib/auth/session";
+import { getCurrentSession, requireAuth, type UserSession } from "@/lib/auth/session";
 import {
   prisma,
   logAuditEvent,
@@ -25,6 +25,8 @@ import {
   createSignedInactivityStamp,
   INACTIVITY_COOKIE_NAME,
   INACTIVITY_COOKIE_OPTIONS,
+  MFA_ONBOARDING_COOKIE_NAME,
+  verifyMfaOnboardingCookie,
 } from "@/lib/auth/inactivity";
 import {
   executeEnrollTotp,
@@ -269,10 +271,8 @@ export async function changePasswordAction(
 function buildServerMfaDeps(sessionOverride?: UserSession): MfaHandlerDeps {
   return {
     async getActor() {
-      const session =
-        sessionOverride ??
-        (await requireAuth({ allowExpiredPassword: true, allowUnverifiedMfa: true }));
-      if (!session) return null;
+      const session = sessionOverride ?? (await getCurrentSession());
+      if (!session || session.user.status === "SUSPENDED") return null;
       return {
         userId: session.user.id,
         supabaseUserId: session.supabaseUserId,
@@ -356,6 +356,66 @@ function buildServerMfaDeps(sessionOverride?: UserSession): MfaHandlerDeps {
         // Ignored in read-only Server Component render contexts
       }
     },
+    async canEnrollInitialBusinessOwnerMfa(actor) {
+      const cookieStore = await cookies();
+      const onboardingCookie = cookieStore.get(MFA_ONBOARDING_COOKIE_NAME)?.value;
+      const hasValidOnboardingCookie = await verifyMfaOnboardingCookie(
+        onboardingCookie,
+        actor.supabaseUserId
+      );
+      if (!hasValidOnboardingCookie) {
+        return false;
+      }
+
+      const [
+        nonOnboardingAudit,
+        accountCount,
+        productCount,
+        orderCount,
+        warehouseCount,
+        settlementImportCount,
+      ] = await Promise.all([
+        prisma.auditLog.findFirst({
+          where: {
+            OR: [
+              { actorId: actor.userId },
+              ...(actor.workspaceId ? [{ workspaceId: actor.workspaceId }] : []),
+            ],
+            action: {
+              notIn: ["USER_REGISTERED", "WORKSPACE_CREATED", "MFA_ENROLLMENT_INITIATED"],
+            },
+          },
+          select: { id: true },
+        }),
+        actor.workspaceId
+          ? prisma.marketplaceAccount.count({ where: { workspaceId: actor.workspaceId } })
+          : Promise.resolve(0),
+        actor.workspaceId
+          ? prisma.product.count({ where: { workspaceId: actor.workspaceId } })
+          : Promise.resolve(0),
+        actor.workspaceId
+          ? prisma.order.count({ where: { workspaceId: actor.workspaceId } })
+          : Promise.resolve(0),
+        actor.workspaceId
+          ? prisma.warehouse.count({ where: { workspaceId: actor.workspaceId } })
+          : Promise.resolve(0),
+        actor.workspaceId
+          ? prisma.settlementImportBatch.count({ where: { workspaceId: actor.workspaceId } })
+          : Promise.resolve(0),
+      ]);
+
+      if (
+        nonOnboardingAudit ||
+        accountCount > 0 ||
+        productCount > 0 ||
+        orderCount > 0 ||
+        warehouseCount > 0 ||
+        settlementImportCount > 0
+      ) {
+        return false;
+      }
+      return true;
+    },
     revalidateSecurityPaths() {
       try {
         revalidatePath("/settings/account");
@@ -392,7 +452,26 @@ export async function enrollMfaTotpAction(friendlyName = "SelloOMS Authenticator
 }
 
 export async function verifyMfaTotpAction(factorId: string, code: string) {
-  return executeVerifyTotp({ factorId, code }, buildServerMfaDeps());
+  try {
+    const res = await executeVerifyTotp({ factorId, code }, buildServerMfaDeps());
+    if (res.ok) {
+      try {
+        const cookieStore = await cookies();
+        cookieStore.delete(MFA_ONBOARDING_COOKIE_NAME);
+      } catch {
+        // Ignored
+      }
+    }
+    return res;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "MFA verification error";
+    const name = err instanceof Error ? err.name : "UnknownError";
+    console.error("[MFA Verify Action Exception]", { name, msg });
+    return {
+      ok: false as const,
+      error: `Unable to verify authenticator code (${name}: ${msg}). Please try again.`,
+    };
+  }
 }
 
 export async function unenrollMfaTotpAction(factorId: string) {

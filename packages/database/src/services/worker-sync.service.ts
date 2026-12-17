@@ -235,18 +235,6 @@ async function lockTokenRefreshHierarchyInTx(
   workspaceId: string,
   syncJobId: string
 ): Promise<LockedTokenRefreshState> {
-  // Lock order: User (FOR SHARE) -> MarketplaceAccount (FOR UPDATE) -> MarketplaceSyncJob (FOR UPDATE)
-  const ownerRows = await tx.$queryRaw<Array<{ role: string; status: string }>>`
-    SELECT u."role"::text AS "role", u."status"::text AS "status"
-    FROM "Workspace" w
-    INNER JOIN "User" u ON u."id" = w."ownerId"
-    WHERE w."id" = ${workspaceId}
-    FOR SHARE OF u
-  `;
-  if (ownerRows.length !== 1) {
-    throw new DomainNotFoundError("Workspace owner not found", "WORKSPACE_NOT_FOUND");
-  }
-
   const preflightJob = await tx.marketplaceSyncJob.findFirst({
     where: { id: syncJobId, workspaceId },
     select: { id: true, marketplaceAccountId: true },
@@ -255,6 +243,8 @@ async function lockTokenRefreshHierarchyInTx(
     throw new DomainNotFoundError("Sync job not found in workspace", "SYNC_JOB_NOT_FOUND");
   }
 
+  // Acquire MarketplaceAccount and MarketplaceSyncJob FOR UPDATE before reading User status/role
+  // so READ COMMITTED sees any concurrent Business Owner suspension that serialized on MarketplaceAccount.
   const acctRows = await tx.$queryRaw<
     Array<{
       id: string;
@@ -294,6 +284,16 @@ async function lockTokenRefreshHierarchyInTx(
   `;
   if (jobRows.length !== 1) {
     throw new DomainNotFoundError("Sync job not found in workspace", "SYNC_JOB_NOT_FOUND");
+  }
+
+  const ownerRows = await tx.$queryRaw<Array<{ role: string; status: string }>>`
+    SELECT u."role"::text AS "role", u."status"::text AS "status"
+    FROM "Workspace" w
+    INNER JOIN "User" u ON u."id" = w."ownerId"
+    WHERE w."id" = ${workspaceId}
+  `;
+  if (ownerRows.length !== 1) {
+    throw new DomainNotFoundError("Workspace owner not found", "WORKSPACE_NOT_FOUND");
   }
 
   const owner = ownerRows[0]!;

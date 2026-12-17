@@ -1,5 +1,6 @@
 import os from "node:os";
 import type { Channel, SyncJobType } from "@prisma/client";
+import { enforceDatabaseTls } from "@oms/database";
 import { assertCredentialVaultConfigReadyInternal } from "@oms/database/worker-internal";
 
 const VALID_CHANNELS = new Set<Channel>(["AMAZON", "FLIPKART", "MEESHO"]);
@@ -89,10 +90,11 @@ export function loadWorkerConfig(
     throw new Error("Worker startup refused: OMS_WORKER_RUNTIME must be set to '1'");
   }
 
-  const databaseUrl = env.DATABASE_URL?.trim();
-  if (!databaseUrl) {
-    throw new Error("Worker startup refused: DATABASE_URL is required");
+  const rawWorkerDatabaseUrl = env.WORKER_DATABASE_URL?.trim();
+  if (!rawWorkerDatabaseUrl) {
+    throw new Error("Worker startup refused: WORKER_DATABASE_URL is required");
   }
+  const databaseUrl = enforceDatabaseTls(rawWorkerDatabaseUrl, undefined, env);
 
   // Fail-fast encryption key ring validation at boot (never exposes key material)
   const { activeKeyVersion } = assertCredentialVaultConfigReadyInternal(env);
@@ -169,11 +171,10 @@ export function loadWorkerConfig(
   const listenEnabled = env.WORKER_LISTEN_ENABLED === "true";
   let wakeupDatabaseUrl: string | null = null;
   if (listenEnabled) {
-    const candidate =
-      env.WORKER_WAKEUP_DATABASE_URL?.trim() || env.DIRECT_URL?.trim() || null;
+    const candidate = env.WORKER_WAKEUP_DATABASE_URL?.trim() || null;
     if (!candidate) {
       throw new Error(
-        "WORKER_LISTEN_ENABLED=true requires WORKER_WAKEUP_DATABASE_URL or session-pinned DIRECT_URL"
+        "WORKER_LISTEN_ENABLED=true requires session-pinned WORKER_WAKEUP_DATABASE_URL"
       );
     }
     if (isTransactionPoolerUrl(candidate)) {
@@ -181,7 +182,7 @@ export function loadWorkerConfig(
         "WORKER_LISTEN_ENABLED=true cannot use a transaction-pooled (6543 / pgbouncer=true) URL"
       );
     }
-    wakeupDatabaseUrl = candidate;
+    wakeupDatabaseUrl = enforceDatabaseTls(candidate, undefined, env);
   }
 
   // Phase 3.3 D11/D12 default: channels empty until verified; only TOKEN_REFRESH active in Phase 3.3

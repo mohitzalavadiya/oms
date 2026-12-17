@@ -641,6 +641,17 @@ export async function setBusinessOwnerStatusAdmin(
           });
         }
 
+        if (workspace?.id) {
+          // Serialize suspension/reinstatement against in-flight worker transactions holding MarketplaceAccount FOR UPDATE
+          await tx.$queryRaw<Array<{ id: string }>>`
+            SELECT "id"
+            FROM "MarketplaceAccount"
+            WHERE "workspaceId" = ${workspace.id}
+            ORDER BY "id" ASC
+            FOR UPDATE
+          `;
+        }
+
         await recordServiceAuditEvent(tx, {
           context: adminCtx,
           action:

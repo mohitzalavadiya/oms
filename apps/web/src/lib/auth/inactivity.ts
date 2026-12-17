@@ -172,3 +172,58 @@ export const INACTIVITY_COOKIE_OPTIONS = {
   path: "/",
   maxAge: 7 * 24 * 60 * 60, // 7 days in seconds
 };
+
+export const MFA_ONBOARDING_COOKIE_NAME = "oms_mfa_onboarding";
+export const MFA_ONBOARDING_TTL_MS = 15 * 60 * 1000; // 15 minutes (matches AAL1 window)
+
+export const MFA_ONBOARDING_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax" as const,
+  path: "/",
+  maxAge: 15 * 60, // 15 minutes in seconds
+};
+
+/**
+ * Mints a server-signed HttpOnly cookie authorizing first-time Business Owner
+ * TOTP enrollment immediately after signup email OTP verification.
+ */
+export async function createSignedMfaOnboardingCookie(userId: string): Promise<string> {
+  const secret = getInactivitySigningSecret();
+  if (!secret) {
+    throw new Error("CRITICAL: SESSION_INACTIVITY_SECRET must be configured with at least 32 characters.");
+  }
+  const timestamp = Date.now().toString();
+  const payload = `mfa_onboarding:${timestamp}:${userId}`;
+  const signature = await computeHmacSha256(payload, secret);
+  return `${timestamp}.${userId}.${signature}`;
+}
+
+/**
+ * Verifies the server-signed MFA onboarding cookie for the exact authenticated user.
+ */
+export async function verifyMfaOnboardingCookie(
+  cookieValue: string | undefined,
+  expectedUserId: string
+): Promise<boolean> {
+  const secret = getInactivitySigningSecret();
+  if (!secret || !cookieValue) {
+    return false;
+  }
+  const parts = cookieValue.split(".");
+  if (parts.length !== 3) {
+    return false;
+  }
+  const [timestampStr, cookieUserId, signature] = parts;
+  const timestamp = parseInt(timestampStr, 10);
+  if (isNaN(timestamp) || cookieUserId !== expectedUserId) {
+    return false;
+  }
+  const elapsed = Date.now() - timestamp;
+  if (elapsed < 0 || elapsed > MFA_ONBOARDING_TTL_MS) {
+    return false;
+  }
+  const payload = `mfa_onboarding:${timestampStr}:${cookieUserId}`;
+  const expectedSignature = await computeHmacSha256(payload, secret);
+  return constantTimeEqualHex(signature, expectedSignature);
+}

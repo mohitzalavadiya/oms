@@ -40,7 +40,7 @@ export async function getCurrentSession(): Promise<UserSession | null> {
       error,
     } = await supabase.auth.getUser();
 
-    if (error || !authUser || !authUser.email) {
+    if (error || !authUser || !authUser.email || authUser.email_confirmed_at === null) {
       return null;
     }
 
@@ -189,7 +189,7 @@ export async function requireWorkspace(options?: {
         case "PASSWORD_EXPIRED":
           redirect("/settings/account?passwordExpired=1");
         case "MFA_REQUIRED":
-          redirect("/settings/account?mfaRequired=1");
+          redirect("/mfa/challenge");
         case "WORKSPACE_OWNERSHIP_MISMATCH":
           throw err;
         default:

@@ -137,6 +137,14 @@ export async function verifyInactivityStamp() {
 export async function createSignedInactivityStamp(uid) {
   return "stamp." + uid;
 }
+export const MFA_ONBOARDING_COOKIE_NAME = "oms_mfa_onboarding";
+export const MFA_ONBOARDING_COOKIE_OPTIONS = { httpOnly: true, path: "/" };
+export async function createSignedMfaOnboardingCookie(uid) {
+  return "mfa_onboarding." + uid;
+}
+export async function verifyMfaOnboardingCookie() {
+  return false;
+}
 
 export async function authenticateSessionTenantContext(_input, opts) {
   const err = typeof s().tenantError === "function" ? s().tenantError(opts) : s().tenantError;
@@ -772,7 +780,7 @@ test("Batch 4: Server Auth, MFA AAL2, Password Expiry, Redirects & Session Revoc
         opts?.allowUnverifiedMfa ? null : new ContextAuthorizationError("MFA_REQUIRED", "AAL2 required", 403);
       await assert.rejects(
         () => requireWorkspace(),
-        (err) => err.location === "/settings/account?mfaRequired=1"
+        (err) => err.location === "/mfa/challenge"
       );
       const wsMfaOptOut = await requireWorkspace({ allowUnverifiedMfa: true });
       assert.strictEqual(wsMfaOptOut.workspace.id, "ws_1");
@@ -830,7 +838,7 @@ test("Batch 4: Server Auth, MFA AAL2, Password Expiry, Redirects & Session Revoc
       assert.strictEqual(logoutRes.success, true);
       assert.strictEqual(logoutRes.redirectUrl, "/login");
       assert.deepStrictEqual(harness.state.signOutCalls, ["local"]);
-      assert.deepStrictEqual(harness.state.deletedCookies, ["oms_last_active"]);
+      assert.deepStrictEqual(harness.state.deletedCookies, ["oms_last_active", "oms_mfa_onboarding"]);
       assert.strictEqual(harness.state.auditEvents[0].action, "USER_LOGGED_OUT");
 
       resetHarnessState(harness.state);
@@ -841,7 +849,7 @@ test("Batch 4: Server Auth, MFA AAL2, Password Expiry, Redirects & Session Revoc
       assert.strictEqual(revokeAllRes.success, true);
       assert.strictEqual(revokeAllRes.redirectUrl, "/login");
       assert.deepStrictEqual(harness.state.signOutCalls, ["global"]);
-      assert.deepStrictEqual(harness.state.deletedCookies, ["oms_last_active"]);
+      assert.deepStrictEqual(harness.state.deletedCookies, ["oms_last_active", "oms_mfa_onboarding"]);
       assert.strictEqual(harness.state.auditEvents[0].action, "SESSION_REVOKED_ALL");
     } finally {
       harness.cleanup();

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -35,6 +36,7 @@ const rootEnv = path.join(rootDir, '.env');
 const webEnv = path.join(webDir, '.env');
 const rootEnvLocal = path.join(rootDir, '.env.local');
 const webEnvLocal = path.join(webDir, '.env.local');
+const tlsPreloadUrl = pathToFileURL(path.join(import.meta.dirname, 'prisma-tls-preload.mjs')).href;
 
 // Resolve the Prisma CLI entry point portably via Node module resolution
 const prismaEntry = require.resolve('prisma/build/index.js');
@@ -47,6 +49,7 @@ const nodeArgs = [
   `--env-file-if-exists=${webEnv}`,
   `--env-file-if-exists=${rootEnvLocal}`,
   `--env-file-if-exists=${webEnvLocal}`,
+  `--import=${tlsPreloadUrl}`,
   prismaEntry,
   ...process.argv.slice(2)
 ];
