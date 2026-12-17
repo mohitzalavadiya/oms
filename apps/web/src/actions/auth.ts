@@ -25,8 +25,11 @@ import { provisionBusinessOwner } from "@/lib/auth/provisioning";
 import { executeLogin } from "@/lib/auth/login-handler";
 import {
   createSignedInactivityStamp,
+  createSignedMfaOnboardingCookie,
   INACTIVITY_COOKIE_NAME,
   INACTIVITY_COOKIE_OPTIONS,
+  MFA_ONBOARDING_COOKIE_NAME,
+  MFA_ONBOARDING_COOKIE_OPTIONS,
 } from "@/lib/auth/inactivity";
 
 export interface ActionResult<T = unknown> {
@@ -136,6 +139,7 @@ export async function registerAction(input: RegistrationInput): Promise<ActionRe
         await supabase.auth.signOut({ scope: "local" });
         const cookieStore = await cookies();
         cookieStore.delete(INACTIVITY_COOKIE_NAME);
+        cookieStore.delete(MFA_ONBOARDING_COOKIE_NAME);
       } catch {
         // Ignored
       }
@@ -148,8 +152,12 @@ export async function registerAction(input: RegistrationInput): Promise<ActionRe
 
     try {
       const cookieStore = await cookies();
-      const inactivityStamp = await createSignedInactivityStamp(authUser.id);
+      const [inactivityStamp, onboardingCookie] = await Promise.all([
+        createSignedInactivityStamp(authUser.id),
+        createSignedMfaOnboardingCookie(authUser.id),
+      ]);
       cookieStore.set(INACTIVITY_COOKIE_NAME, inactivityStamp, INACTIVITY_COOKIE_OPTIONS);
+      cookieStore.set(MFA_ONBOARDING_COOKIE_NAME, onboardingCookie, MFA_ONBOARDING_COOKIE_OPTIONS);
     } catch (cookieErr) {
       console.warn("Could not set initial inactivity stamp:", cookieErr);
     }
@@ -453,6 +461,7 @@ export async function logoutAction(): Promise<ActionResult> {
     try {
       const cookieStore = await cookies();
       cookieStore.delete(INACTIVITY_COOKIE_NAME);
+      cookieStore.delete(MFA_ONBOARDING_COOKIE_NAME);
     } catch {
       // Ignored
     }
@@ -495,6 +504,7 @@ export async function logoutAllDevicesAction(): Promise<ActionResult> {
     try {
       const cookieStore = await cookies();
       cookieStore.delete(INACTIVITY_COOKIE_NAME);
+      cookieStore.delete(MFA_ONBOARDING_COOKIE_NAME);
     } catch {
       // Ignored
     }
@@ -570,8 +580,12 @@ export async function verifyEmailOtpAction(input: {
 
     try {
       const cookieStore = await cookies();
-      const stamp = await createSignedInactivityStamp(data.user.id);
+      const [stamp, onboardingCookie] = await Promise.all([
+        createSignedInactivityStamp(data.user.id),
+        createSignedMfaOnboardingCookie(data.user.id),
+      ]);
       cookieStore.set(INACTIVITY_COOKIE_NAME, stamp, INACTIVITY_COOKIE_OPTIONS);
+      cookieStore.set(MFA_ONBOARDING_COOKIE_NAME, onboardingCookie, MFA_ONBOARDING_COOKIE_OPTIONS);
     } catch {
       // Ignored
     }
@@ -668,8 +682,12 @@ export async function verifyRecoveryOtpAction(input: {
     // and password reset actions do not reject a stale or missing inactivity cookie.
     try {
       const cookieStore = await cookies();
-      const stamp = await createSignedInactivityStamp(data.user.id);
+      const [stamp, onboardingCookie] = await Promise.all([
+        createSignedInactivityStamp(data.user.id),
+        createSignedMfaOnboardingCookie(data.user.id),
+      ]);
       cookieStore.set(INACTIVITY_COOKIE_NAME, stamp, INACTIVITY_COOKIE_OPTIONS);
+      cookieStore.set(MFA_ONBOARDING_COOKIE_NAME, onboardingCookie, MFA_ONBOARDING_COOKIE_OPTIONS);
     } catch {
       // Ignored
     }

@@ -120,4 +120,169 @@ test("Business Owner Authentication Redesign — Flow, Security & UI Contract", 
     assert.match(resetSection, /Failed to update password\. Please verify your recovery session and try again\./);
     assert.doesNotMatch(resetSection, /console\.(log|error|warn)\([^)]*(validated\.password|input\.password|cookies|token)/);
   });
+
+  await t.test("9. Business Owners cannot manage or remove TOTP in Account Settings; Platform Admin retains MFA management", async () => {
+    const mfaHandlerSrc = readFileSync(
+      resolve(repoRoot, "apps/web/src/lib/auth/mfa-handler.ts"),
+      "utf8"
+    );
+    assert.match(accountClientSrc, /\{isAdmin && \(\s*<Card>/);
+    assert.doesNotMatch(accountClientSrc, /Add Backup Authenticator/);
+
+    const { executeEnrollTotp, executeUnenrollTotp } = await import(
+      "../../../../apps/web/src/lib/auth/mfa-handler.ts"
+    );
+
+    const makeDeps = (overrides = {}) => {
+      const enrolledCalls = [];
+      const unenrolledCalls = [];
+      return {
+        enrolledCalls,
+        unenrolledCalls,
+        deps: {
+          getActor: async () => ({
+            userId: "usr_1",
+            supabaseUserId: "auth_1",
+            workspaceId: "ws_1",
+            role: overrides.role ?? "BUSINESS_OWNER",
+          }),
+          getAssuranceLevel: async () => ({
+            currentLevel: overrides.currentLevel ?? "aal1",
+            nextLevel: overrides.nextLevel ?? "aal1",
+            error: null,
+          }),
+          listFactors: async () => ({
+            all: overrides.factors ?? [],
+            error: overrides.listError ?? null,
+          }),
+          enrollTotp: async (friendlyName) => {
+            enrolledCalls.push(friendlyName);
+            return {
+              id: "fac_new",
+              qrCode: "<svg></svg>",
+              secret: "SECRET",
+              uri: "otpauth://totp/SelloOMS",
+              error: null,
+            };
+          },
+          challengeAndVerifyTotp: async () => ({ error: null }),
+          unenrollFactor: async (factorId) => {
+            unenrolledCalls.push(factorId);
+            return { error: null };
+          },
+          refreshInactivityStamp: async () => {},
+          canEnrollInitialBusinessOwnerMfa: async () =>
+            overrides.onboardingEligible ?? false,
+          revalidateSecurityPaths: () => {},
+          logAuditEvent: async () => {},
+        },
+      };
+    };
+
+    // A. First-time Business Owner signup onboarding succeeds and cleans stale unverified factor
+    const firstTime = makeDeps({
+      role: "BUSINESS_OWNER",
+      currentLevel: "aal1",
+      factors: [{ id: "fac_stale", factor_type: "totp", status: "unverified" }],
+      onboardingEligible: true,
+    });
+    const firstTimeRes = await executeEnrollTotp("SelloOMS Authenticator", firstTime.deps);
+    assert.equal(firstTimeRes.ok, true);
+    assert.deepEqual(firstTime.unenrolledCalls, ["fac_stale"]);
+    assert.equal(firstTime.enrolledCalls.length, 1);
+
+    // B. Existing Business Owner at AAL2 cannot invoke enrollment directly
+    const atAal2 = makeDeps({ role: "BUSINESS_OWNER", currentLevel: "aal2", factors: [], onboardingEligible: true });
+    const atAal2Res = await executeEnrollTotp("Extra", atAal2.deps);
+    assert.equal(atAal2Res.ok, false);
+    assert.equal(atAal2.enrolledCalls.length, 0);
+
+    // C. Existing Business Owner with verified factor cannot enroll additional factor
+    const hasVerified = makeDeps({
+      role: "BUSINESS_OWNER",
+      currentLevel: "aal1",
+      factors: [{ id: "fac_1", factor_type: "totp", status: "verified" }],
+      onboardingEligible: true,
+    });
+    const hasVerifiedRes = await executeEnrollTotp("Extra", hasVerified.deps);
+    assert.equal(hasVerifiedRes.ok, false);
+    assert.equal(hasVerified.enrolledCalls.length, 0);
+
+    // D. Established Business Owner with established workspace, no verified factor, no MFA_TOTP_VERIFIED audit, and AAL1 session is rejected
+    const establishedOwner = makeDeps({
+      role: "BUSINESS_OWNER",
+      currentLevel: "aal1",
+      factors: [],
+      onboardingEligible: false,
+    });
+    const establishedRes = await executeEnrollTotp("Extra", establishedOwner.deps);
+    assert.equal(establishedRes.ok, false);
+    assert.match(establishedRes.error ?? "", /first-time account onboarding/i);
+    assert.equal(establishedOwner.enrolledCalls.length, 0);
+
+    // D2. Signed onboarding cookie verification rejects wrong userId, tampered values, and expired cookies
+    const prevSecret = process.env.SESSION_INACTIVITY_SECRET;
+    process.env.SESSION_INACTIVITY_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef";
+    try {
+      const {
+        createSignedMfaOnboardingCookie,
+        verifyMfaOnboardingCookie,
+        computeHmacSha256,
+        MFA_ONBOARDING_TTL_MS,
+      } = await import("../../../../apps/web/src/lib/auth/inactivity.ts");
+      const token = await createSignedMfaOnboardingCookie("auth_first_time");
+      assert.equal(await verifyMfaOnboardingCookie(token, "auth_first_time"), true);
+      assert.equal(await verifyMfaOnboardingCookie(token, "auth_other_user"), false);
+      assert.equal(await verifyMfaOnboardingCookie(`${token}tamper`, "auth_first_time"), false);
+
+      const expiredTs = (Date.now() - MFA_ONBOARDING_TTL_MS - 5000).toString();
+      const expiredSig = await computeHmacSha256(
+        `mfa_onboarding:${expiredTs}:auth_first_time`,
+        process.env.SESSION_INACTIVITY_SECRET
+      );
+      assert.equal(
+        await verifyMfaOnboardingCookie(`${expiredTs}.auth_first_time.${expiredSig}`, "auth_first_time"),
+        false
+      );
+    } finally {
+      if (prevSecret === undefined) delete process.env.SESSION_INACTIVITY_SECRET;
+      else process.env.SESSION_INACTIVITY_SECRET = prevSecret;
+    }
+
+    // D3. Workspace eligibility checks non-onboarding AuditLog + subscription in addition to core commerce tables
+    const accountActionsSrc = readFileSync(
+      resolve(repoRoot, "apps/web/src/actions/account.ts"),
+      "utf8"
+    );
+    assert.match(accountActionsSrc, /notIn:\s*\["USER_REGISTERED",\s*"WORKSPACE_CREATED",\s*"MFA_ENROLLMENT_INITIATED"\]/);
+    assert.match(accountActionsSrc, /warehouse\.count/);
+    assert.match(accountActionsSrc, /settlementImportBatch\.count/);
+    assert.match(authActionsSrc, /cookieStore\.delete\(MFA_ONBOARDING_COOKIE_NAME\)/);
+
+    // E. Business Owner cannot unenroll mandatory TOTP factor via direct server action
+    const ownerUnenroll = makeDeps({
+      role: "BUSINESS_OWNER",
+      currentLevel: "aal2",
+      factors: [{ id: "fac_1", factor_type: "totp", status: "verified" }],
+    });
+    const ownerUnenrollRes = await executeUnenrollTotp({ factorId: "fac_1" }, ownerUnenroll.deps);
+    assert.equal(ownerUnenrollRes.ok, false);
+    assert.equal(ownerUnenroll.unenrolledCalls.length, 0);
+
+    // F. Platform Admin retains MFA enrollment and removal
+    const adminEnroll = makeDeps({ role: "PLATFORM_ADMIN", currentLevel: "aal2", factors: [] });
+    const adminEnrollRes = await executeEnrollTotp("Admin Auth", adminEnroll.deps);
+    assert.equal(adminEnrollRes.ok, true);
+
+    const adminUnenroll = makeDeps({
+      role: "PLATFORM_ADMIN",
+      currentLevel: "aal2",
+      factors: [{ id: "fac_adm", factor_type: "totp", status: "verified" }],
+    });
+    const adminUnenrollRes = await executeUnenrollTotp({ factorId: "fac_adm" }, adminUnenroll.deps);
+    assert.equal(adminUnenrollRes.ok, true);
+    assert.deepEqual(adminUnenroll.unenrolledCalls, ["fac_adm"]);
+
+    assert.match(mfaHandlerSrc, /canEnrollInitialBusinessOwnerMfa/);
+  });
 });

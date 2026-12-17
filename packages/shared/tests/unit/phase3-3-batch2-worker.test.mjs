@@ -26,6 +26,10 @@ import {
 
 const {
   prisma,
+  enforceDatabaseTls,
+  loadDatabaseCaCertificate,
+  resolveDatabaseCaCertPath,
+  resolvePrismaRuntimeConfig,
   ContextAuthorizationError,
   DomainConflictError,
   assertTenantContext,
@@ -149,7 +153,7 @@ test("Phase 3.3 Batch 2 — Internal Worker & Cross-Tenant Job Execution Unit Su
   await t.test("3. Worker config fails closed on missing runtime/keys and rejects pooled LISTEN URLs", () => {
     const validEnv = {
       OMS_WORKER_RUNTIME: "1",
-      DATABASE_URL: "postgresql://user:pass@localhost:6543/postgres?pgbouncer=true",
+      WORKER_DATABASE_URL: "postgresql://oms_worker_runtime:pass@localhost:6543/postgres?pgbouncer=true",
       CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION: "k1",
       CREDENTIAL_ENCRYPTION_KEYS: JSON.stringify({ k1: KEY_V1_HEX }),
     };
@@ -158,8 +162,19 @@ test("Phase 3.3 Batch 2 — Internal Worker & Cross-Tenant Job Execution Unit Su
     assert.deepStrictEqual(cfg.enabledChannels, []);
     assert.deepStrictEqual(cfg.enabledJobTypes, ["TOKEN_REFRESH"]);
     assert.strictEqual(cfg.listenEnabled, false);
+    assert.strictEqual(new URL(cfg.databaseUrl).searchParams.get("sslmode"), "verify-full");
+    assert.ok(new URL(cfg.databaseUrl).searchParams.get("sslrootcert")?.endsWith("certs/prod-ca-2021.crt"));
 
     assert.throws(() => loadWorkerConfig({ ...validEnv, OMS_WORKER_RUNTIME: "0" }));
+    assert.throws(() => loadWorkerConfig({ ...validEnv, WORKER_DATABASE_URL: "" }));
+    assert.throws(() =>
+      loadWorkerConfig({
+        ...validEnv,
+        WORKER_DATABASE_URL: undefined,
+        DATABASE_URL: "postgresql://oms_web_runtime:pass@localhost:6543/postgres?pgbouncer=true",
+        DIRECT_URL: "postgresql://postgres:pass@localhost:5432/postgres",
+      })
+    );
     assert.throws(() => loadWorkerConfig({ ...validEnv, CREDENTIAL_ENCRYPTION_KEYS: "{}" }));
     assert.throws(() =>
       loadWorkerConfig({
@@ -456,7 +471,7 @@ test("Phase 3.3 Batch 2 — Internal Worker & Cross-Tenant Job Execution Unit Su
       const workerCtx = mintInternalWorkerContext({ workerId: "w-health" });
       const cfg = loadWorkerConfig({
         OMS_WORKER_RUNTIME: "1",
-        DATABASE_URL: "postgresql://u:p@localhost:6543/db?pgbouncer=true",
+        WORKER_DATABASE_URL: "postgresql://u:p@localhost:6543/db?pgbouncer=true",
         CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION: "k1",
         CREDENTIAL_ENCRYPTION_KEYS: JSON.stringify({ k1: KEY_V1_HEX }),
         WORKER_ID: "w-health",
@@ -508,6 +523,314 @@ test("Phase 3.3 Batch 2 — Internal Worker & Cross-Tenant Job Execution Unit Su
     } finally {
       if (prevRuntime === undefined) delete process.env.OMS_WORKER_RUNTIME;
       else process.env.OMS_WORKER_RUNTIME = prevRuntime;
+    }
+  });
+
+  await t.test("10. Least-privilege runtime role separation, User lock removal, and TLS enforcement", () => {
+    // (a) Web runtime selects DATABASE_URL with sslmode=require and ignores WORKER_DATABASE_URL / DIRECT_URL
+    const webCfg = resolvePrismaRuntimeConfig({
+      DATABASE_URL: "postgresql://oms_web_runtime:pw@pooler.supabase.com:6543/postgres?pgbouncer=true",
+      WORKER_DATABASE_URL: "postgresql://oms_worker_runtime:pw@pooler.supabase.com:6543/postgres?pgbouncer=true",
+      DIRECT_URL: "postgresql://postgres:pw@pooler.supabase.com:5432/postgres",
+    });
+    assert.strictEqual(webCfg.mode, "web");
+    const webUrl = new URL(webCfg.datasourceUrl);
+    assert.strictEqual(webUrl.username, "oms_web_runtime");
+    assert.strictEqual(webUrl.searchParams.get("pgbouncer"), "true");
+    assert.strictEqual(webUrl.searchParams.get("sslmode"), "verify-full");
+    assert.ok(webUrl.searchParams.get("sslrootcert")?.endsWith("certs/prod-ca-2021.crt"));
+
+    // (b) Worker runtime selects WORKER_DATABASE_URL with sslmode=verify-full and fails closed if missing
+    const workerCfg = resolvePrismaRuntimeConfig({
+      OMS_WORKER_RUNTIME: "1",
+      DATABASE_URL: "postgresql://oms_web_runtime:pw@pooler.supabase.com:6543/postgres?pgbouncer=true",
+      WORKER_DATABASE_URL: "postgresql://oms_worker_runtime:pw@pooler.supabase.com:6543/postgres?pgbouncer=true",
+      DIRECT_URL: "postgresql://postgres:pw@pooler.supabase.com:5432/postgres",
+    });
+    assert.strictEqual(workerCfg.mode, "worker");
+    const workerUrl = new URL(workerCfg.datasourceUrl);
+    assert.strictEqual(workerUrl.username, "oms_worker_runtime");
+    assert.strictEqual(workerUrl.searchParams.get("pgbouncer"), "true");
+    assert.strictEqual(workerUrl.searchParams.get("sslmode"), "verify-full");
+    assert.ok(workerUrl.searchParams.get("sslrootcert")?.endsWith("certs/prod-ca-2021.crt"));
+
+    assert.throws(
+      () =>
+        resolvePrismaRuntimeConfig({
+          OMS_WORKER_RUNTIME: "1",
+          DATABASE_URL: "postgresql://oms_web_runtime:pw@pooler.supabase.com:6543/postgres?pgbouncer=true",
+          DIRECT_URL: "postgresql://postgres:pw@pooler.supabase.com:5432/postgres",
+        }),
+      /WORKER_DATABASE_URL is required/
+    );
+
+    // (c) Worker listener rejects DIRECT_URL fallback and enforces TLS
+    assert.throws(() =>
+      loadWorkerConfig({
+        OMS_WORKER_RUNTIME: "1",
+        WORKER_DATABASE_URL: "postgresql://oms_worker_runtime:pw@pooler:6543/postgres?pgbouncer=true",
+        DIRECT_URL: "postgresql://postgres:pw@pooler:5432/postgres",
+        WORKER_LISTEN_ENABLED: "true",
+        CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION: "k1",
+        CREDENTIAL_ENCRYPTION_KEYS: JSON.stringify({ k1: KEY_V1_HEX }),
+      })
+    );
+    const listenCfg = loadWorkerConfig({
+      OMS_WORKER_RUNTIME: "1",
+      WORKER_DATABASE_URL: "postgresql://oms_worker_runtime:pw@pooler:6543/postgres?pgbouncer=true",
+      WORKER_WAKEUP_DATABASE_URL: "postgresql://oms_worker_runtime:pw@pooler:5432/postgres",
+      WORKER_LISTEN_ENABLED: "true",
+      CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION: "k1",
+      CREDENTIAL_ENCRYPTION_KEYS: JSON.stringify({ k1: KEY_V1_HEX }),
+    });
+    const listenUrl = new URL(listenCfg.wakeupDatabaseUrl);
+    assert.strictEqual(listenUrl.username, "oms_worker_runtime");
+    assert.strictEqual(listenUrl.searchParams.get("sslmode"), "verify-full");
+    assert.ok(listenUrl.searchParams.get("sslrootcert")?.endsWith("certs/prod-ca-2021.crt"));
+
+    // (d) Stronger TLS modes (verify-full) and sslrootcert are enforced even when disable/prefer is passed
+    assert.strictEqual(
+      new URL(enforceDatabaseTls("postgresql://u:p@h:6543/db?sslmode=verify-full")).searchParams.get("sslmode"),
+      "verify-full"
+    );
+    assert.strictEqual(
+      new URL(enforceDatabaseTls("postgresql://u:p@h:6543/db?sslmode=disable")).searchParams.get("sslmode"),
+      "verify-full"
+    );
+
+    // (e) Worker locking: User FOR SHARE removed while MarketplaceAccount & MarketplaceSyncJob locks remain
+    const workerSyncSrc = fs.readFileSync(
+      path.join(rootDir, "packages/database/src/services/worker-sync.service.ts"),
+      "utf8"
+    );
+    const syncJobSrc = fs.readFileSync(
+      path.join(rootDir, "packages/database/src/services/sync-job.service.ts"),
+      "utf8"
+    );
+    const wakeupSrc = fs.readFileSync(path.join(rootDir, "apps/worker/src/wakeup.ts"), "utf8");
+    const workerConfigSrc = fs.readFileSync(path.join(rootDir, "apps/worker/src/config.ts"), "utf8");
+
+    assert.doesNotMatch(workerSyncSrc, /FOR SHARE OF u/);
+    assert.doesNotMatch(syncJobSrc, /FOR SHARE OF u/);
+    assert.match(workerSyncSrc, /FROM "MarketplaceAccount"[\s\S]*?FOR UPDATE/);
+    assert.match(workerSyncSrc, /FROM "MarketplaceSyncJob"[\s\S]*?FOR UPDATE/);
+    assert.match(syncJobSrc, /FROM "MarketplaceAccount"[\s\S]*?FOR UPDATE/);
+    assert.match(syncJobSrc, /FROM "MarketplaceSyncJob"[\s\S]*?FOR UPDATE/);
+    assert.match(wakeupSrc, /rejectUnauthorized:\s*true/);
+    assert.doesNotMatch(workerConfigSrc, /env\.DIRECT_URL/);
+  });
+
+  await t.test("11. User suspension concurrency & lock ordering (mocked tx ordering + source lock-order contract)", async (st) => {
+    const prevRuntime = process.env.OMS_WORKER_RUNTIME;
+    const prevKeyVer = process.env.CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION;
+    const prevKeys = process.env.CREDENTIAL_ENCRYPTION_KEYS;
+    const origTx = prisma.$transaction;
+    process.env.OMS_WORKER_RUNTIME = "1";
+    process.env.CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION = "k1";
+    process.env.CREDENTIAL_ENCRYPTION_KEYS = JSON.stringify({ k1: KEY_V1_HEX });
+
+    try {
+      const adminSrc = fs.readFileSync(
+        path.join(rootDir, "packages/database/src/services/admin.service.ts"),
+        "utf8"
+      );
+      const workerSyncSrc = fs.readFileSync(
+        path.join(rootDir, "packages/database/src/services/worker-sync.service.ts"),
+        "utf8"
+      );
+      const syncJobSrc = fs.readFileSync(
+        path.join(rootDir, "packages/database/src/services/sync-job.service.ts"),
+        "utf8"
+      );
+
+      // Case D: No FOR SHARE / FOR UPDATE on "User" in worker paths; admin locks User -> MarketplaceAccount
+      const lockFnStart = workerSyncSrc.indexOf("async function lockTokenRefreshHierarchyInTx");
+      const lockFnEnd = workerSyncSrc.indexOf("function assertJobLeaseActive");
+      const lockFnSrc = workerSyncSrc.slice(lockFnStart, lockFnEnd);
+      assert.doesNotMatch(lockFnSrc, /FOR\s+(SHARE|UPDATE)(\s+OF\s+u)?[\s\S]*FROM\s+"Workspace"[\s\S]*FROM\s+"User"/i);
+      assert.doesNotMatch(lockFnSrc, /FROM\s+"Workspace"[\s\S]*JOIN\s+"User"[\s\S]*FOR\s+(SHARE|UPDATE)/i);
+      const syncExecFnStart = syncJobSrc.indexOf("async function lockAndVerifySyncJobExecutionInTx");
+      const syncExecFnEnd = syncJobSrc.indexOf("export async function assertSyncJobExecutable");
+      const syncExecFnSrc = syncJobSrc.slice(syncExecFnStart, syncExecFnEnd);
+      assert.doesNotMatch(syncExecFnSrc, /FROM\s+"Workspace"[\s\S]*JOIN\s+"User"[\s\S]*FOR\s+(SHARE|UPDATE)/i);
+      assert.doesNotMatch(syncExecFnSrc, /FOR\s+SHARE\s+OF\s+u/i);
+
+      // Case C: lockTokenRefreshHierarchyInTx acquires MarketplaceAccount & MarketplaceSyncJob FOR UPDATE BEFORE reading User
+      const acctLockIdx = lockFnSrc.indexOf('FROM "MarketplaceAccount"');
+      const jobLockIdx = lockFnSrc.indexOf('FROM "MarketplaceSyncJob"');
+      const userReadIdx = lockFnSrc.indexOf('INNER JOIN "User" u');
+      assert.ok(acctLockIdx > 0 && jobLockIdx > acctLockIdx && userReadIdx > jobLockIdx);
+
+      // Admin setBusinessOwnerStatusAdmin locks User FOR UPDATE, updates User, then locks workspace MarketplaceAccount FOR UPDATE
+      const suspendFnStart = adminSrc.indexOf("export async function setBusinessOwnerStatusAdmin");
+      const suspendFnEnd = adminSrc.indexOf("export async function listMarketplaceAccountsAdmin");
+      const suspendFnSrc = adminSrc.slice(suspendFnStart, suspendFnEnd);
+      const adminUserLockIdx = suspendFnSrc.indexOf('FROM "User"');
+      const adminUserUpdateIdx = suspendFnSrc.indexOf("tx.user.update");
+      const adminAcctLockIdx = suspendFnSrc.indexOf('FROM "MarketplaceAccount"');
+      assert.ok(adminUserLockIdx > 0 && adminUserUpdateIdx > adminUserLockIdx && adminAcctLockIdx > adminUserUpdateIdx);
+      assert.match(suspendFnSrc, /WHERE "workspaceId" = \$\{workspace\.id\}[\s\S]*ORDER BY "id" ASC[\s\S]*FOR UPDATE/);
+
+      // Cases A & B (mocked simulation): verify completeTokenRefreshJobAndCredentialInternal
+      // reads User status AFTER MarketplaceAccount/MarketplaceSyncJob locks and rejects SUSPENDED owner
+      const queryOrder = [];
+      let credentialCreated = false;
+      const now = new Date();
+      prisma.$transaction = async (fn) => {
+        const tx = {
+          marketplaceSyncJob: {
+            findFirst: async () => {
+              queryOrder.push("job.preflight");
+              return { id: "job_susp_1", marketplaceAccountId: "acct_susp_1" };
+            },
+          },
+          marketplaceCredential: {
+            aggregate: async () => ({ _max: { version: 1 } }),
+            updateMany: async () => ({ count: 0 }),
+            create: async () => {
+              credentialCreated = true;
+              return { id: "cred_new" };
+            },
+          },
+          auditLog: {
+            create: async () => ({ id: "aud_1" }),
+          },
+          $queryRaw: async (strings) => {
+            const sql = strings.join(" ");
+            if (sql.includes('FROM "MarketplaceAccount"') && sql.includes("FOR UPDATE")) {
+              queryOrder.push("account.forUpdate");
+              return [
+                {
+                  id: "acct_susp_1",
+                  workspaceId: "ws_susp_1",
+                  isActive: true,
+                  status: "CONNECTED",
+                  tokenRefreshLockOwner: "w-1:tok",
+                  tokenRefreshGeneration: 2,
+                  tokenRefreshExpiresAt: new Date(now.getTime() + 60_000),
+                },
+              ];
+            }
+            if (sql.includes('FROM "MarketplaceSyncJob"') && sql.includes("FOR UPDATE")) {
+              queryOrder.push("job.forUpdate");
+              return [
+                {
+                  id: "job_susp_1",
+                  workspaceId: "ws_susp_1",
+                  marketplaceAccountId: "acct_susp_1",
+                  jobType: "TOKEN_REFRESH",
+                  status: "RUNNING",
+                  lockedBy: "w-1",
+                  leaseGeneration: 1,
+                  leaseExpiresAt: new Date(now.getTime() + 60_000),
+                },
+              ];
+            }
+            if (sql.includes('INNER JOIN "User" u')) {
+              queryOrder.push("user.selectAfterLocks");
+              // Simulates Case B: suspension committed before worker obtained account lock
+              return [{ role: "BUSINESS_OWNER", status: "SUSPENDED" }];
+            }
+            return [];
+          },
+          $executeRaw: async () => 1,
+        };
+        return fn(tx);
+      };
+
+      const { tenantContext } = await mintTenantContextViaServerAuth(st, {
+        userId: "usr_susp_1",
+        workspaceId: "ws_susp_1",
+      });
+      const svc = createWorkerSyncServiceInternal();
+      await assert.rejects(
+        () =>
+          svc.completeTokenRefreshJobAndCredentialInternal(tenantContext, {
+            syncJobId: "job_susp_1",
+            workerId: "w-1",
+            leaseGeneration: 1,
+            lockOwner: "w-1:tok",
+            tokenRefreshGeneration: 2,
+            payload: {
+              accessToken: "test-access-token",
+              refreshToken: "test-refresh-token",
+              tokenType: "bearer",
+            },
+            expiresAt: new Date(now.getTime() + 3_600_000),
+          }),
+        (err) => err instanceof ContextAuthorizationError
+      );
+
+      assert.deepStrictEqual(queryOrder, [
+        "job.preflight",
+        "account.forUpdate",
+        "job.forUpdate",
+        "user.selectAfterLocks",
+      ]);
+      assert.strictEqual(credentialCreated, false);
+    } finally {
+      prisma.$transaction = origTx;
+      if (prevRuntime === undefined) delete process.env.OMS_WORKER_RUNTIME;
+      else process.env.OMS_WORKER_RUNTIME = prevRuntime;
+      if (prevKeyVer === undefined) delete process.env.CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION;
+      else process.env.CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION = prevKeyVer;
+      if (prevKeys === undefined) delete process.env.CREDENTIAL_ENCRYPTION_KEYS;
+      else process.env.CREDENTIAL_ENCRYPTION_KEYS = prevKeys;
+    }
+  });
+
+  await t.test("12. Supabase CA certificate trust, fail-closed missing/invalid CA, and Prisma CLI TLS preload", () => {
+    // 1. CA certificate loads and validates cleanly from repository root
+    const resolvedPath = resolveDatabaseCaCertPath();
+    assert.ok(resolvedPath.endsWith("certs/prod-ca-2021.crt"));
+    assert.ok(!resolvedPath.includes("\\"), "sslrootcert path must use forward slashes for Windows URL safety");
+    const cert = loadDatabaseCaCertificate();
+    assert.ok(cert.pem.includes("-----BEGIN CERTIFICATE-----"));
+
+    // 2. Missing CA path fails closed
+    assert.throws(
+      () => loadDatabaseCaCertificate("certs/does-not-exist-ca.crt"),
+      /missing or unreadable/
+    );
+    assert.throws(
+      () =>
+        enforceDatabaseTls(
+          "postgresql://oms_worker_runtime:pw@pooler:6543/postgres?pgbouncer=true",
+          "certs/does-not-exist-ca.crt"
+        ),
+      /missing or unreadable/
+    );
+
+    // 3. Invalid PEM fails closed
+    const badCertPath = path.join(rootDir, "packages/shared/tests/unit/phase3-3-batch2-worker.test.mjs");
+    assert.throws(() => loadDatabaseCaCertificate(badCertPath), /not a valid PEM certificate/);
+
+    // 4. Worker wakeup uses CA + rejectUnauthorized: true; Prisma CLI uses tls preload
+    const wakeupSrc = fs.readFileSync(path.join(rootDir, "apps/worker/src/wakeup.ts"), "utf8");
+    assert.match(wakeupSrc, /loadDatabaseCaCertificate\(\)/);
+    assert.match(wakeupSrc, /ssl:\s*\{\s*ca:\s*cert\.pem,\s*rejectUnauthorized:\s*true\s*\}/);
+
+    const prismaCliSrc = fs.readFileSync(
+      path.join(rootDir, "packages/database/scripts/prisma-cli.mjs"),
+      "utf8"
+    );
+    const tlsPreloadSrc = fs.readFileSync(
+      path.join(rootDir, "packages/database/scripts/prisma-tls-preload.mjs"),
+      "utf8"
+    );
+    assert.match(prismaCliSrc, /prisma-tls-preload\.mjs/);
+    assert.match(tlsPreloadSrc, /"sslmode",\s*"verify-full"/);
+    assert.match(tlsPreloadSrc, /"sslrootcert",\s*certPath/);
+
+    // 5. Resolving from apps/web cwd still finds monorepo root certs/prod-ca-2021.crt
+    const originalCwd = process.cwd();
+    try {
+      process.chdir(path.join(rootDir, "apps/web"));
+      const webCwdCertPath = resolveDatabaseCaCertPath();
+      assert.equal(webCwdCertPath, resolvedPath);
+      assert.ok(!webCwdCertPath.includes("/apps/web/certs/"));
+    } finally {
+      process.chdir(originalCwd);
     }
   });
 });

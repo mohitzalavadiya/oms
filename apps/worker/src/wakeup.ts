@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { loadDatabaseCaCertificate } from "@oms/database";
 import type { WorkerLogger } from "./logger";
 
 export const SYNC_WAKEUP_CHANNEL = "oms_sync_wakeup";
@@ -49,7 +50,14 @@ export function createWakeupSubscriber(options: WakeupSubscriberOptions): Wakeup
   const baseBackoffMs = options.baseBackoffMs ?? 1_000;
   const maxBackoffMs = options.maxBackoffMs ?? 30_000;
   const clientFactory =
-    options.createClient ?? ((cs: string) => new Client({ connectionString: cs }) as unknown as WakeupListenClient);
+    options.createClient ??
+    ((cs: string) => {
+      const cert = loadDatabaseCaCertificate();
+      return new Client({
+        connectionString: cs,
+        ssl: { ca: cert.pem, rejectUnauthorized: true },
+      }) as unknown as WakeupListenClient;
+    });
 
   let stopped = false;
   let connected = false;

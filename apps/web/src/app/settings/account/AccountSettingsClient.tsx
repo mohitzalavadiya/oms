@@ -959,8 +959,8 @@ export function AccountSettingsClient({
                 </div>
               )}
 
-              {/* State E: Start new enrollment (no verified factors OR adding backup factor at AAL2) */}
-              {!pendingEnrollment && (verifiedFactors.length === 0 || isAal2) && (
+              {/* State E: Start new enrollment (only when no verified factor is enrolled) */}
+              {!pendingEnrollment && verifiedFactors.length === 0 && (
                 <div className="rounded-lg border border-border p-3.5 bg-muted/10 flex flex-col sm:flex-row gap-3 sm:items-end justify-between">
                   <div className="flex-1">
                     <FormFieldWrapper
@@ -984,11 +984,7 @@ export function AccountSettingsClient({
                     onClick={handleStartTotpEnrollment}
                     className="cursor-pointer shrink-0"
                   >
-                    {mfaBusy
-                      ? "Preparing..."
-                      : verifiedFactors.length === 0
-                        ? "Set Up Authenticator App"
-                        : "Add Backup Authenticator"}
+                    {mfaBusy ? "Preparing..." : "Set Up Authenticator App"}
                   </Button>
                 </div>
               )}

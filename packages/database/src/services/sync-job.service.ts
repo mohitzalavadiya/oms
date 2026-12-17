@@ -679,15 +679,8 @@ async function lockAndVerifySyncJobExecutionInTx(params: {
     throw new DomainNotFoundError("Sync job not found in workspace", "SYNC_JOB_NOT_FOUND");
   }
 
-  // Deterministic lock hierarchy: User -> MarketplaceAccount -> MarketplaceSyncJob
-  await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT u."id"
-    FROM "Workspace" w
-    INNER JOIN "User" u ON u."id" = w."ownerId"
-    WHERE w."id" = ${tenantCtx.workspaceId}
-    FOR SHARE OF u
-  `;
-
+  // Acquire MarketplaceAccount and MarketplaceSyncJob locks first; resolveAccountForTenantInTx
+  // below reads current User status/role after locks are held.
   if (lockAccountForUpdate) {
     await tx.$queryRaw<Array<{ id: string }>>`
       SELECT "id"
