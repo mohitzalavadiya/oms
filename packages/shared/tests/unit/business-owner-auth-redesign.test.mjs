@@ -129,7 +129,7 @@ test("Business Owner Authentication Redesign — Flow, Security & UI Contract", 
     assert.match(accountClientSrc, /\{isAdmin && \(\s*<Card>/);
     assert.doesNotMatch(accountClientSrc, /Add Backup Authenticator/);
 
-    const { executeEnrollTotp, executeUnenrollTotp } = await import(
+    const { executeGetMfaOverview, executeEnrollTotp, executeVerifyTotp, executeUnenrollTotp } = await import(
       "../../../../apps/web/src/lib/auth/mfa-handler.ts"
     );
 
@@ -284,5 +284,43 @@ test("Business Owner Authentication Redesign — Flow, Security & UI Contract", 
     assert.deepEqual(adminUnenroll.unenrolledCalls, ["fac_adm"]);
 
     assert.match(mfaHandlerSrc, /canEnrollInitialBusinessOwnerMfa/);
+
+    // G. AAL1 Business Owner can load MFA overview for /mfa/challenge and verify TOTP without loop
+    const challengeOverview = makeDeps({
+      role: "BUSINESS_OWNER",
+      currentLevel: "aal1",
+      nextLevel: "aal2",
+      factors: [{ id: "fac_bo_1", factor_type: "totp", status: "verified", friendly_name: "Auth" }],
+    });
+    const overviewRes = await executeGetMfaOverview(challengeOverview.deps);
+    assert.equal(overviewRes.ok, true);
+    assert.equal(overviewRes.overview?.currentLevel, "aal1");
+    assert.equal(overviewRes.overview?.verifiedTotpFactors.length, 1);
+
+    // Invalid TOTP code is rejected; valid TOTP upgrades to aal2
+    const invalidVerify = await executeVerifyTotp(
+      { factorId: "fac_bo_1", code: "abc" },
+      challengeOverview.deps
+    );
+    assert.equal(invalidVerify.ok, false);
+
+    const aal2VerifyDeps = {
+      ...challengeOverview.deps,
+      getAssuranceLevel: async () => ({ currentLevel: "aal2", nextLevel: "aal2", error: null }),
+    };
+    const validVerify = await executeVerifyTotp(
+      { factorId: "fac_bo_1", code: "123456" },
+      aal2VerifyDeps
+    );
+    assert.equal(validVerify.ok, true);
+    assert.equal(validVerify.currentLevel, "aal2");
+    assert.equal(validVerify.redirectUrl, "/");
+
+    const challengeClientSrc = readFileSync(
+      resolve(repoRoot, "apps/web/src/app/mfa/challenge/MfaChallengeClient.tsx"),
+      "utf8"
+    );
+    assert.match(challengeClientSrc, /res\.error === "Authentication required\."/);
+    assert.match(challengeClientSrc, /router\.replace\("\/login\?authChecked=1"\)/);
   });
 });

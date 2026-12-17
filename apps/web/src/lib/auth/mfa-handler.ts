@@ -151,13 +151,6 @@ export async function executeGetMfaOverview(deps: MfaHandlerDeps): Promise<MfaOv
     return { ok: false, error: "Authentication required." };
   }
 
-  if (actor.role !== "PLATFORM_ADMIN") {
-    return {
-      ok: false,
-      error: "Business Owner accounts cannot remove mandatory two-factor authentication.",
-    };
-  }
-
   const [aal, factors] = await Promise.all([deps.getAssuranceLevel(), deps.listFactors()]);
   if (aal.error) {
     return { ok: false, error: "Unable to verify MFA assurance level." };
@@ -260,13 +253,6 @@ export async function executeVerifyTotp(
   const actor = await deps.getActor();
   if (!actor) {
     return { ok: false, error: "Authentication required." };
-  }
-
-  if (actor.role !== "PLATFORM_ADMIN") {
-    return {
-      ok: false,
-      error: "Business Owner accounts cannot remove mandatory two-factor authentication.",
-    };
   }
 
   const factorId = typeof input.factorId === "string" ? input.factorId.trim() : "";
