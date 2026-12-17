@@ -772,7 +772,7 @@ test("Batch 4: Server Auth, MFA AAL2, Password Expiry, Redirects & Session Revoc
         opts?.allowUnverifiedMfa ? null : new ContextAuthorizationError("MFA_REQUIRED", "AAL2 required", 403);
       await assert.rejects(
         () => requireWorkspace(),
-        (err) => err.location === "/settings/account?mfaRequired=1"
+        (err) => err.location === "/mfa/challenge"
       );
       const wsMfaOptOut = await requireWorkspace({ allowUnverifiedMfa: true });
       assert.strictEqual(wsMfaOptOut.workspace.id, "ws_1");

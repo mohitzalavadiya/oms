@@ -113,6 +113,7 @@ test("Pre-3.3 Hardening 3: Every protected Next.js page.tsx enforces server-side
   const publicAuthRelPaths = new Set([
     "login/page.tsx",
     "register/page.tsx",
+    "verify-email/page.tsx",
     "forgot-password/page.tsx",
     "reset-password/page.tsx",
   ]);

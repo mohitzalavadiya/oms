@@ -105,10 +105,11 @@ export async function registerAction(input: RegistrationInput): Promise<ActionRe
     }
 
     const authUser = authData.user;
-    if (!authUser) {
+    if (!authUser || (Array.isArray(authUser.identities) && authUser.identities.length === 0)) {
       return {
         success: false,
-        error: "Authentication service did not return a valid user identity.",
+        error:
+          "Unable to create account with the provided details. If you already have an account, please log in or reset your password.",
       };
     }
 
@@ -127,7 +128,24 @@ export async function registerAction(input: RegistrationInput): Promise<ActionRe
       gstin: validated.gstin,
     });
 
-    // 4. Establish 7-day inactivity timestamp
+    // 4. Require email confirmation before any onboarding session or TOTP enrollment.
+    // Even if a stale session existed or Supabase returned a session for an unconfirmed email,
+    // clear local session state and route strictly to /verify-email.
+    if (!authUser.email_confirmed_at || !authData.session) {
+      try {
+        await supabase.auth.signOut({ scope: "local" });
+        const cookieStore = await cookies();
+        cookieStore.delete(INACTIVITY_COOKIE_NAME);
+      } catch {
+        // Ignored
+      }
+      return {
+        success: true,
+        message: "Verification code sent. Please verify your email to continue.",
+        redirectUrl: `/verify-email?email=${encodeURIComponent(validated.email)}`,
+      };
+    }
+
     try {
       const cookieStore = await cookies();
       const inactivityStamp = await createSignedInactivityStamp(authUser.id);
@@ -138,8 +156,8 @@ export async function registerAction(input: RegistrationInput): Promise<ActionRe
 
     return {
       success: true,
-      message: "Registration successful. Welcome to OMS!",
-      redirectUrl: "/",
+      message: "Account created. Please complete mandatory Two-Factor Authentication setup.",
+      redirectUrl: "/mfa/enroll",
     };
   } catch (err: unknown) {
     // Never log raw Yup errors (err.value contains plaintext passwords)
@@ -302,7 +320,20 @@ export async function resetPasswordAction(input: ResetPasswordInput): Promise<Ac
     if (userError || !userData.user) {
       return {
         success: false,
-        error: "Your password reset session has expired or is invalid. Please request a new link.",
+        error: "Your password reset session has expired or is invalid. Please request a new code.",
+      };
+    }
+
+    // Enforce MFA protection during password recovery: email OTP must not bypass enrolled TOTP
+    const [{ data: factorData }, { data: aalData }] = await Promise.all([
+      supabase.auth.mfa.listFactors(),
+      supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
+    ]);
+    const verifiedTotpFactors = (factorData?.totp ?? []).filter((f) => f.status === "verified");
+    if (verifiedTotpFactors.length > 0 && aalData?.currentLevel !== "aal2") {
+      return {
+        success: false,
+        error: "Two-factor authentication verification is required before resetting your password.",
       };
     }
 
@@ -311,9 +342,38 @@ export async function resetPasswordAction(input: ResetPasswordInput): Promise<Ac
     });
 
     if (updateError) {
+      const record =
+        typeof updateError === "object" ? (updateError as unknown as Record<string, unknown>) : {};
+      const safeError = {
+        code: typeof record.code === "string" && record.code.trim() ? record.code.trim() : null,
+        status:
+          typeof record.status === "number" && Number.isFinite(record.status) ? record.status : null,
+        message:
+          typeof record.message === "string" && record.message.trim() ? record.message.trim() : null,
+      };
+      console.error("[Reset Password Update Error]", safeError);
+
+      let mappedMessage = "Failed to update password. Please verify your recovery session and try again.";
+      switch (safeError.code) {
+        case "same_password":
+          mappedMessage = "New password must be different from your current password.";
+          break;
+        case "weak_password":
+          mappedMessage = "Password does not meet security requirements. Please choose a stronger password.";
+          break;
+        case "reauthentication_needed":
+        case "session_not_found":
+        case "session_expired":
+          mappedMessage =
+            "Your password reset session has expired or requires fresh verification. Please request a new recovery code.";
+          break;
+        default:
+          break;
+      }
+
       return {
         success: false,
-        error: "Failed to update password. Please verify your recovery session and try again.",
+        error: mappedMessage,
       };
     }
 
@@ -344,19 +404,19 @@ export async function resetPasswordAction(input: ResetPasswordInput): Promise<Ac
       });
     }
 
-    // Refresh inactivity stamp on successful password reset
+    // Sign out recovery session so user must authenticate cleanly via /login (never dashboard direct access)
     try {
+      await supabase.auth.signOut({ scope: "local" });
       const cookieStore = await cookies();
-      const stamp = await createSignedInactivityStamp(userData.user.id);
-      cookieStore.set(INACTIVITY_COOKIE_NAME, stamp, INACTIVITY_COOKIE_OPTIONS);
+      cookieStore.delete(INACTIVITY_COOKIE_NAME);
     } catch {
       // Ignored
     }
 
     return {
       success: true,
-      message: "Your password has been reset successfully. You may now continue.",
-      redirectUrl: omsUser?.role === "PLATFORM_ADMIN" ? "/admin" : "/",
+      message: "Your password has been reset successfully. Please sign in with your new password.",
+      redirectUrl: "/login?reset=success",
     };
   } catch (err: unknown) {
     // Never log raw Yup errors (err.value contains plaintext passwords)
@@ -449,5 +509,185 @@ export async function logoutAllDevicesAction(): Promise<ActionResult> {
       success: true,
       redirectUrl: "/login",
     };
+  }
+}
+
+/**
+ * Verifies a 6-digit signup email OTP via Supabase Auth, establishes the inactivity stamp,
+ * and routes Business Owners to mandatory TOTP enrollment.
+ */
+export async function verifyEmailOtpAction(input: {
+  email: string;
+  code: string;
+}): Promise<ActionResult> {
+  try {
+    const email = String(input.email ?? "").trim().toLowerCase();
+    const token = String(input.code ?? "").replace(/\D/g, "");
+    if (!email || token.length !== 6) {
+      return { success: false, error: "Please enter a valid 6-digit verification code." };
+    }
+
+    let clientIp = "unknown_source";
+    try {
+      clientIp = extractClientIp(await headers());
+    } catch {
+      clientIp = "unknown_source";
+    }
+
+    const rateLimitCheck = await checkRateLimit({ email, clientIp, type: "LOGIN" });
+    if (!rateLimitCheck.allowed) {
+      const retryMinutes = Math.max(1, Math.ceil((rateLimitCheck.retryAfterSeconds || 900) / 60));
+      return {
+        success: false,
+        error: `Too many verification attempts. Please wait ${retryMinutes} minutes and try again.`,
+      };
+    }
+
+    const supabase = await createClient();
+    const { data, error } = await supabase.auth.verifyOtp({
+      email,
+      token,
+      type: "signup",
+    });
+
+    if (error || !data.user) {
+      await recordFailedAttempt({ email, clientIp, type: "LOGIN" });
+      const msg = (error?.message ?? "").toLowerCase();
+      if (msg.includes("expired")) {
+        return { success: false, error: "This verification code has expired. Please request a new code." };
+      }
+      return { success: false, error: "Invalid or already-used verification code. Please try again." };
+    }
+
+    const omsUser = await prisma.user.findUnique({
+      where: { authUserId: data.user.id },
+      select: { id: true, role: true, status: true },
+    });
+    if (!omsUser || omsUser.status === "SUSPENDED" || omsUser.role !== "BUSINESS_OWNER") {
+      await supabase.auth.signOut({ scope: "local" });
+      return { success: false, error: "Account is not eligible for Business Owner onboarding." };
+    }
+
+    try {
+      const cookieStore = await cookies();
+      const stamp = await createSignedInactivityStamp(data.user.id);
+      cookieStore.set(INACTIVITY_COOKIE_NAME, stamp, INACTIVITY_COOKIE_OPTIONS);
+    } catch {
+      // Ignored
+    }
+
+    return {
+      success: true,
+      message: "Email verified. Complete two-factor authentication setup to continue.",
+      redirectUrl: "/mfa/enroll",
+    };
+  } catch (err) {
+    console.error("[Verify Email OTP Error]", err instanceof Error ? err.message : "OTP error");
+    return { success: false, error: "Unable to verify email code. Please try again." };
+  }
+}
+
+/**
+ * Resends the 6-digit signup email verification OTP with rate limiting and non-enumeration.
+ */
+export async function resendSignupOtpAction(input: { email: string }): Promise<ActionResult> {
+  const genericMsg =
+    "If an unverified account exists for this email, a new 6-digit verification code has been sent.";
+  try {
+    const email = String(input.email ?? "").trim().toLowerCase();
+    if (!email) {
+      return { success: false, error: "Email address is required." };
+    }
+
+    let clientIp = "unknown_source";
+    try {
+      clientIp = extractClientIp(await headers());
+    } catch {
+      clientIp = "unknown_source";
+    }
+
+    const rateLimitCheck = await checkRateLimit({ email, clientIp, type: "RECOVERY" });
+    if (!rateLimitCheck.allowed) {
+      return { success: true, message: genericMsg };
+    }
+
+    await recordFailedAttempt({ email, clientIp, type: "RECOVERY" });
+    const supabase = await createClient();
+    await supabase.auth.resend({ type: "signup", email });
+    return { success: true, message: genericMsg };
+  } catch {
+    return { success: true, message: genericMsg };
+  }
+}
+
+/**
+ * Verifies a 6-digit password-recovery OTP and checks whether TOTP MFA verification is required.
+ */
+export async function verifyRecoveryOtpAction(input: {
+  email: string;
+  code: string;
+}): Promise<
+  ActionResult & { mfaRequired?: boolean; factorId?: string | null }
+> {
+  try {
+    const email = String(input.email ?? "").trim().toLowerCase();
+    const token = String(input.code ?? "").replace(/\D/g, "");
+    if (!email || token.length !== 6) {
+      return { success: false, error: "Please enter a valid 6-digit recovery code." };
+    }
+
+    let clientIp = "unknown_source";
+    try {
+      clientIp = extractClientIp(await headers());
+    } catch {
+      clientIp = "unknown_source";
+    }
+
+    const rateLimitCheck = await checkRateLimit({ email, clientIp, type: "RECOVERY" });
+    if (!rateLimitCheck.allowed) {
+      const retryMinutes = Math.max(1, Math.ceil((rateLimitCheck.retryAfterSeconds || 900) / 60));
+      return {
+        success: false,
+        error: `Too many recovery attempts. Please wait ${retryMinutes} minutes and try again.`,
+      };
+    }
+
+    const supabase = await createClient();
+    const { data, error } = await supabase.auth.verifyOtp({
+      email,
+      token,
+      type: "recovery",
+    });
+
+    if (error || !data.user) {
+      await recordFailedAttempt({ email, clientIp, type: "RECOVERY" });
+      return { success: false, error: "Invalid or expired recovery code. Please request a new code." };
+    }
+
+    // Establish a fresh inactivity stamp for the recovery session so MFA challenge
+    // and password reset actions do not reject a stale or missing inactivity cookie.
+    try {
+      const cookieStore = await cookies();
+      const stamp = await createSignedInactivityStamp(data.user.id);
+      cookieStore.set(INACTIVITY_COOKIE_NAME, stamp, INACTIVITY_COOKIE_OPTIONS);
+    } catch {
+      // Ignored
+    }
+
+    const [{ data: factorData }, { data: aalData }] = await Promise.all([
+      supabase.auth.mfa.listFactors(),
+      supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
+    ]);
+    const verifiedTotpFactors = (factorData?.totp ?? []).filter((f) => f.status === "verified");
+    const mfaRequired = verifiedTotpFactors.length > 0 && aalData?.currentLevel !== "aal2";
+
+    return {
+      success: true,
+      mfaRequired,
+      factorId: verifiedTotpFactors[0]?.id ?? null,
+    };
+  } catch (err) {
+    console.error("[Verify Recovery OTP Error]", err instanceof Error ? err.message : "Recovery OTP error");
+    return { success: false, error: "Unable to verify recovery code. Please try again." };
   }
 }

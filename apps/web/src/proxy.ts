@@ -20,6 +20,7 @@ import {
 function isAmazonOAuthReferrerPath(pathname: string): boolean {
   return (
     pathname === "/login" ||
+    pathname.startsWith("/mfa") ||
     pathname.startsWith("/integrations") ||
     pathname.startsWith("/settings/account") ||
     pathname.startsWith("/api/integrations/amazon")
@@ -209,8 +210,12 @@ export async function proxy(request: NextRequest) {
     return res;
   };
 
-  // If user is already authenticated and visits login/registration pages
-  if (user && isAuthPage) {
+  const isNavigationGet =
+    (request.method === "GET" || request.method === "HEAD") &&
+    !request.headers.has("next-action");
+
+  // If user is already authenticated and visits login/registration pages (never redirect Server Action POSTs)
+  if (user && isAuthPage && isNavigationGet) {
     const destination = await resolveAuthenticatedAuthPageRedirectTarget(
       user.id,
       request.nextUrl.searchParams.get("redirectTo")

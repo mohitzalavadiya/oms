@@ -36,6 +36,9 @@ function LoginForm() {
     if (errorParam === "forbidden") {
       return "You do not have permission to access that area.";
     }
+    if (searchParams.get("reset") === "success") {
+      return null;
+    }
     if (
       errorParam === "amazon_callback_invalid" ||
       errorParam === "amazon_state_invalid" ||
@@ -66,13 +69,22 @@ function LoginForm() {
           const hasAmazonPendingFlow = Boolean(searchParams.get("amazon_callback_uri"));
           let redirectTo: string;
           if (hasAmazonPendingFlow) {
-            if (safeDefault.startsWith("/settings/account")) {
-              const targetUrl = new URL(safeDefault, window.location.origin);
+            if (safeDefault.startsWith("/settings/account") || safeDefault.startsWith("/mfa")) {
+              const targetPath = safeDefault.includes("mfaRequired=1")
+                ? "/mfa/challenge"
+                : safeDefault;
+              const targetUrl = new URL(targetPath, window.location.origin);
               targetUrl.searchParams.set("next", "/api/integrations/amazon/login-uri/continue");
               redirectTo = `${targetUrl.pathname}${targetUrl.search}`;
             } else {
               redirectTo = "/api/integrations/amazon/login-uri/continue";
             }
+          } else if (safeDefault === "/settings/account?mfaRequired=1") {
+            const nextAfterMfa = sanitizeInternalRedirectPath(searchParams.get("redirectTo"), "/");
+            redirectTo =
+              nextAfterMfa && nextAfterMfa !== "/"
+                ? `/mfa/challenge?next=${encodeURIComponent(nextAfterMfa)}`
+                : "/mfa/challenge";
           } else {
             redirectTo = resolvePostLoginRedirect(
               safeDefault,
@@ -92,8 +104,15 @@ function LoginForm() {
     },
   });
 
+  const resetSuccess = searchParams.get("reset") === "success";
+
   return (
     <form onSubmit={formik.handleSubmit} className="space-y-4" noValidate>
+      {resetSuccess && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl p-3 font-medium">
+          Your password has been reset. Please sign in with your new password and authenticator code.
+        </div>
+      )}
       {serverError && (
         <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl p-3 flex items-center gap-2">
           <AlertCircle className="size-4 shrink-0 text-rose-600" />

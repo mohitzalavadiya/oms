@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { cookies, headers } from "next/headers";
 import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
-import { requireAuth, type UserSession } from "@/lib/auth/session";
+import { getCurrentSession, requireAuth, type UserSession } from "@/lib/auth/session";
 import {
   prisma,
   logAuditEvent,
@@ -269,10 +269,8 @@ export async function changePasswordAction(
 function buildServerMfaDeps(sessionOverride?: UserSession): MfaHandlerDeps {
   return {
     async getActor() {
-      const session =
-        sessionOverride ??
-        (await requireAuth({ allowExpiredPassword: true, allowUnverifiedMfa: true }));
-      if (!session) return null;
+      const session = sessionOverride ?? (await getCurrentSession());
+      if (!session || session.user.status === "SUSPENDED") return null;
       return {
         userId: session.user.id,
         supabaseUserId: session.supabaseUserId,
@@ -392,7 +390,17 @@ export async function enrollMfaTotpAction(friendlyName = "SelloOMS Authenticator
 }
 
 export async function verifyMfaTotpAction(factorId: string, code: string) {
-  return executeVerifyTotp({ factorId, code }, buildServerMfaDeps());
+  try {
+    return await executeVerifyTotp({ factorId, code }, buildServerMfaDeps());
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "MFA verification error";
+    const name = err instanceof Error ? err.name : "UnknownError";
+    console.error("[MFA Verify Action Exception]", { name, msg });
+    return {
+      ok: false as const,
+      error: `Unable to verify authenticator code (${name}: ${msg}). Please try again.`,
+    };
+  }
 }
 
 export async function unenrollMfaTotpAction(factorId: string) {

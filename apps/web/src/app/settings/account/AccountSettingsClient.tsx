@@ -671,8 +671,9 @@ export function AccountSettingsClient({
             </CardContent>
           </Card>
 
-          {/* Section 3: Two-Factor Authentication (TOTP MFA) */}
-          <Card>
+          {/* Section 3: Two-Factor Authentication (TOTP MFA) — Platform Admin only */}
+          {isAdmin && (
+            <Card>
             <CardHeader>
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <div className="flex items-center gap-3">
@@ -992,7 +993,8 @@ export function AccountSettingsClient({
                 </div>
               )}
             </CardContent>
-          </Card>
+            </Card>
+          )}
         </div>
 
         {/* Right Column: Sessions & Logout */}

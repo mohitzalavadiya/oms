@@ -397,7 +397,7 @@ async function authenticateLiveSupabaseUser(
     error,
   } = await supabase.auth.getUser();
 
-  if (error || !authUser || !authUser.email) {
+  if (error || !authUser || !authUser.email || authUser.email_confirmed_at === null) {
     throw new ContextAuthorizationError(
       "UNAUTHENTICATED_USER",
       "Invalid or unauthenticated Supabase session",

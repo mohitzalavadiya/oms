@@ -49,7 +49,7 @@ export default function ResetPasswordPage() {
           toast.success("Password reset successfully!", {
             description: "Your new credentials are now active.",
           });
-          const target = sanitizeInternalRedirectPath(result.redirectUrl, "/");
+          const target = sanitizeInternalRedirectPath(result.redirectUrl, "/login?reset=success");
           redirectTimerRef.current = setTimeout(() => {
             router.push(target);
             router.refresh();
@@ -87,7 +87,7 @@ export default function ResetPasswordPage() {
           <div className="space-y-1.5">
             <h2 className="text-sm font-bold text-slate-900">Password Changed Successfully</h2>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Your password has been updated and other active device sessions have been revoked. Redirecting you to your workspace...
+              Your password has been updated and other active device sessions have been revoked. Redirecting you to sign in...
             </p>
           </div>
         </div>

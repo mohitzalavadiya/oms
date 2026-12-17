@@ -179,6 +179,15 @@ export async function executeEnrollTotp(
     return { ok: false, error: "Authentication required." };
   }
 
+  // Clean up any stale unverified TOTP factors from abandoned onboarding attempts
+  const existingFactors = await deps.listFactors();
+  if (!existingFactors.error && existingFactors.all.length > 0) {
+    const { unverified } = normalizeTotpFactorList(existingFactors.all);
+    for (const stale of unverified) {
+      await deps.unenrollFactor(stale.id);
+    }
+  }
+
   const friendlyName = (rawFriendlyName || "SelloOMS Authenticator").trim().slice(0, 64) || "SelloOMS Authenticator";
   const enrolled = await deps.enrollTotp(friendlyName);
 
@@ -231,6 +240,10 @@ export async function executeVerifyTotp(
 
   const verified = await deps.challengeAndVerifyTotp(factorId, normalizedCode);
   if (verified.error) {
+    console.error("[MFA Challenge/Verify Provider Error]", {
+      code: verified.error.code ?? null,
+      message: verified.error.message ?? null,
+    });
     return { ok: false, error: "Invalid TOTP verification code. Please check your authenticator app and try again." };
   }
 
@@ -252,14 +265,18 @@ export async function executeVerifyTotp(
   await deps.revalidateSecurityPaths();
 
   // Strictly log ONLY factorId; never log the TOTP code.
-  await deps.logAuditEvent({
-    actorId: actor.userId,
-    workspaceId: actor.workspaceId,
-    action: "MFA_TOTP_VERIFIED",
-    resource: "User",
-    resourceId: actor.userId,
-    metadata: { factorId },
-  });
+  try {
+    await deps.logAuditEvent({
+      actorId: actor.userId,
+      workspaceId: actor.workspaceId,
+      action: "MFA_TOTP_VERIFIED",
+      resource: "User",
+      resourceId: actor.userId,
+      metadata: { factorId },
+    });
+  } catch (auditErr) {
+    console.warn("[MFA Audit Error]", auditErr instanceof Error ? auditErr.message : "Audit log failed");
+  }
 
   return {
     ok: true,
