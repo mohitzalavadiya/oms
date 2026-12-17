@@ -100,7 +100,7 @@ test("Business Owner Authentication Redesign — Flow, Security & UI Contract", 
     assert.match(accountActionsSrc, /export async function verifyMfaTotpAction[\s\S]*try \{/);
     const proxySrc = readFileSync(resolve(repoRoot, "apps/web/src/proxy.ts"), "utf8");
     assert.match(proxySrc, /!request\.headers\.has\("next-action"\)/);
-    assert.match(proxySrc, /if \(user && isAuthPage && isNavigationGet\)/);
+    assert.match(proxySrc, /if \(user && isAuthPage && isNavigationGet/);
   });
 
   await t.test("8. resetPasswordAction logs safe updateError metadata and maps known Supabase codes without exposing secrets", () => {

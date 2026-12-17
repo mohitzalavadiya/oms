@@ -355,14 +355,68 @@ test("Batch 1: Admin/BO Redirect Loops, Proxy Auth-Page Routing & Role Isolation
       assert.strictEqual(adminSession.platformAdminContext.kind, "PLATFORM_ADMIN");
     });
 
-    await t.test("4. Proxy auth-page routing sends signed-in PLATFORM_ADMIN on /login to /admin, never /", async () => {
+    await t.test("4. Proxy auth-page routing delegates DB role redirect to /auth/redirect without importing @oms/database", async () => {
       const proxySrc = fs.readFileSync(path.join(REPO_ROOT, "apps/web/src/proxy.ts"), "utf8");
-      assert.ok(proxySrc.includes("resolveAuthenticatedAuthPageRedirectTarget"));
+      assert.doesNotMatch(proxySrc, /@oms\/database/);
+      assert.doesNotMatch(proxySrc, /proxy-handler/);
+      assert.ok(proxySrc.includes('redirectUrl.pathname = "/auth/redirect"'));
+      assert.ok(proxySrc.includes("skipAuthRedirect"));
       assert.strictEqual(
-        proxySrc.slice(proxySrc.indexOf("if (user && isAuthPage)")).includes('redirectUrl.pathname = "/"'),
+        proxySrc.slice(proxySrc.indexOf("if (user && isAuthPage")).includes('redirectUrl.pathname = "/"'),
         false,
         "proxy.ts must not hardcode '/' redirect for authenticated auth-page visitors"
       );
+
+      const authRedirectSrc = fs.readFileSync(
+        path.join(REPO_ROOT, "apps/web/src/app/auth/redirect/route.ts"),
+        "utf8"
+      );
+      assert.ok(authRedirectSrc.includes("resolveAuthenticatedAuthPageRedirectTarget"));
+      assert.ok(authRedirectSrc.includes("verifyInactivityStamp"));
+      assert.ok(authRedirectSrc.includes("authChecked"));
+      assert.ok(authRedirectSrc.includes('Cache-Control", "no-store"'));
+      assert.ok(authRedirectSrc.includes('Referrer-Policy", "no-referrer"'));
+
+      // Verify copyResponseCookies propagates token refreshes, signOut deletions, and multiple cookies on NextResponse.redirect
+      const { NextResponse } = await import("next/server.js");
+      const { copyResponseCookies } = await import(
+        pathToFileURL(path.join(REPO_ROOT, "apps/web/src/lib/auth/proxy-cookies.ts")).href
+      );
+      const source = NextResponse.next();
+      source.cookies.set("sb-proj-auth-token.0", "refreshed-part-0", {
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+        maxAge: 3600,
+      });
+      source.cookies.set("sb-proj-auth-token.1", "refreshed-part-1", {
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+        maxAge: 3600,
+      });
+      source.cookies.set("sb-proj-deleted", "", {
+        httpOnly: true,
+        path: "/",
+        maxAge: 0,
+        expires: new Date(0),
+      });
+      const redirectTarget = NextResponse.redirect("https://app.sellooms.in/login?error=session_expired");
+      redirectTarget.headers.set("Referrer-Policy", "no-referrer");
+      copyResponseCookies(source, redirectTarget);
+      redirectTarget.cookies.delete("oms_last_active");
+
+      const setCookies = redirectTarget.headers.getSetCookie();
+      assert.ok(setCookies.some((h) => h.includes("sb-proj-auth-token.0=refreshed-part-0")));
+      assert.ok(setCookies.some((h) => h.includes("sb-proj-auth-token.1=refreshed-part-1")));
+      assert.ok(setCookies.some((h) => h.includes("sb-proj-deleted=;") && (h.includes("Max-Age=0") || h.includes("Expires=Thu, 01 Jan 1970"))));
+      assert.ok(setCookies.some((h) => h.includes("oms_last_active=;") && (h.includes("Max-Age=0") || h.includes("Expires=Thu, 01 Jan 1970"))));
+      assert.strictEqual(redirectTarget.headers.get("location"), "https://app.sellooms.in/login?error=session_expired");
+      assert.strictEqual(redirectTarget.headers.get("Referrer-Policy"), "no-referrer");
+
+      const proxyRedirectCalls = proxySrc.match(/NextResponse\.redirect\(/g) ?? [];
+      const proxyCopyCalls = proxySrc.match(/copyResponseCookies\(\s*supabaseResponse\s*,/g) ?? [];
+      assert.strictEqual(proxyCopyCalls.length, proxyRedirectCalls.length, "Every NextResponse.redirect in proxy.ts must propagate supabaseResponse cookies");
 
       const adminDest = await resolveAuthenticatedAuthPageRedirectTarget("auth_admin_1", null, {
         findUserByAuthId: async () => ({
